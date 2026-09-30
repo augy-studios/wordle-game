@@ -364,7 +364,7 @@ function failed(err) {
 async function submitGuess() {
   const guess = typed;
   if (guess.length < round.length) return reject(`This word has ${round.length} letters.`);
-  if (wordsReady() && !isWord(guess)) return reject("Not in the word list.");
+  if (wordsReady() && !isWord(guess) && guess !== round.secret) return reject("Not in the word list.");
   if (round.hard_mode) {
     const problem = hardModeProblem(guess, round.rows);
     if (problem) return reject(`Hard mode: ${problem}`);

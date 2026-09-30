@@ -61,7 +61,9 @@ export function applyGuess(round, text, at = Date.now()) {
   if (!/^[a-z]+$/.test(guess) || guess.length !== round.length) {
     throw new HttpError(400, "wrong_length", `This word has ${round.length} letters.`);
   }
-  if (!hasWord(guess)) throw new HttpError(400, "not_in_list", "Not in the word list.");
+  // The answer is always a word, even if the list has changed since the
+  // round began.
+  if (guess !== round.answer && !hasWord(guess)) throw new HttpError(400, "not_in_list", "Not in the word list.");
   if (round.hard_mode) {
     const problem = hardModeProblem(guess, rowsOf(round));
     if (problem) throw new HttpError(400, "hard_mode", `Hard mode: ${problem}`);

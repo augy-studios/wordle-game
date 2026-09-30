@@ -65,18 +65,22 @@ same("hard: two of a letter", hardModeProblem("sweat", [{ guess: "geese", marks:
 same("hard: nothing yet", hardModeProblem("crane", []), null);
 
 const words = indexWords({ 5: ["Crane", "crane", "ab-cd", "slate"], 4: ["word"] });
-same("index groups and cleans", [...words.entries()].map(([n, w]) => [n, w.list]), [[4, ["word"]], [5, ["crane", "slate"]]]);
-same("index takes a flat list", indexWords(["apple", "pear"]).get(5).list, ["apple"]);
+same("index groups and cleans", [...words.entries()].map(([n, w]) => [n, w.answers]), [[4, ["word"]], [5, ["crane", "slate"]]]);
+same("index takes a flat list", indexWords(["apple", "pear"]).get(5).answers, ["apple"]);
+const named = indexWords(["Aaron", "ACLU", "acorn", "whore", "abstractnesses", "acknowledgement"]);
+same("names and slurs are guesses, not answers", [named.get(5).answers, named.get(5).set.has("aaron"), named.get(5).set.has("whore")], [["acorn"], true, true]);
+same("a length with no answers is left out", named.has(4), false);
+same("past MAX_LENGTH is left out", [named.has(14), named.has(15)], [true, false]);
 
 const real = indexWords(JSON.parse(readFileSync(join(ROOT, "wordlist.json"), "utf8")));
-if (!real.get(5)?.list.length) failures.push("wordlist.json has no 5 letter words");
+if (!real.get(5)?.answers.length) failures.push("wordlist.json has no 5 letter words");
 
 // Over real words: no solve after the first guess reaches a first try's
 // score. Seeded, so a failure repeats.
 let seed = 42;
 const rand = (n) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
 for (const length of [4, 5, 7, 12]) {
-  const list = real.get(length).list;
+  const list = real.get(length).answers;
   const tries = maxGuesses(length, list.length);
   for (let n = 0; n < 3000; n++) {
     const answer = list[rand(list.length)];
@@ -96,5 +100,5 @@ if (failures.length) {
   process.exit(1);
 }
 
-const sizes = [...real.entries()].map(([n, w]) => `${n}:${w.list.length}`).join(" ");
-console.log(`rules ok. wordlist.json lengths ${sizes}`);
+const sizes = [...real.entries()].map(([n, w]) => `${n}:${w.answers.length}/${w.set.size}`).join(" ");
+console.log(`rules ok. wordlist.json answers/guesses by length ${sizes}`);

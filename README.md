@@ -43,9 +43,16 @@ so the two cannot mark a guess differently.
 
 **Tries** are one more than the word has letters, never fewer than six:
 a 12 letter word gets 13. A length keeps six tries when the word list has
-no more words of that length than that, so nobody can simply try them all;
-with today's list that is 14 letters (10 words). The number is worked out
-when a round starts and kept with it.
+no more possible answers of that length than that, so nobody can simply try
+them all; with today's list no length is that short. The number is worked
+out when a round starts and kept with it.
+
+**The word list** is `main-site/wordlist.json`, read by `indexWords` in
+`js/rules.js`. Words longer than 14 letters are left out. An entry with a
+capital, a name or an abbreviation (`Aaron`, `ACLU`), can be guessed but is
+never the answer, and neither is a word in `NEVER_ANSWERS` there (slurs). A
+round's own answer is always accepted, so changing the list never strands a
+round already started.
 
 **Scoring.** Each letter of the answer pays twice: once when a guess first
 shows it is in the word (green or gold), and once when a guess first shows
@@ -113,7 +120,7 @@ node scripts/check-theme.mjs
 
 | Script | Fails when |
 | --- | --- |
-| `check-rules.mjs` | A rule in `js/rules.js` marks repeated letters or hard mode wrong, or `wordlist.json` has no 5 letter words. |
+| `check-rules.mjs` | A rule in `js/rules.js` marks repeated letters or hard mode wrong, the word list is indexed wrong, or `wordlist.json` has no 5 letter answers. |
 | `check-sw.mjs` | `skipWaiting()` or `clients.claim()` appear outside the service worker's message handler, or another update bar rule breaks. |
 | `check-precache.mjs` | A `PRECACHE` entry is missing on disk, or a module, stylesheet or the word list is not precached. |
 | `check-theme.mjs` | A page's pre-paint script drifts from the hours or key in `js/theme.js`. `404.html` is skipped until it is on the theme system. |
@@ -124,6 +131,4 @@ node scripts/check-theme.mjs
   theme system.
 - `browserconfig.xml` names `tile.png` and `tile-wide.png`, which do not
   exist.
-- `wordlist.json` is used as it is. Some common words (`hello`, `their`,
-  `apple`, `happy`) are missing, so they are refused as guesses, and some
-  abbreviations (`hdqrs`, `admrx`) can come up as answers.
+- Plurals (`acres`, `abets`) can come up as answers.

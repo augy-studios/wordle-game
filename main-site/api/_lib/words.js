@@ -14,16 +14,16 @@ export function wordLengths() {
 }
 
 export function poolSize(length) {
-  return WORDS.get(length)?.list.length ?? 0;
+  return WORDS.get(length)?.answers.length ?? 0;
 }
 
 export function hasWord(word) {
   return WORDS.get(word.length)?.set.has(word) ?? false;
 }
 
-// A word of this length, skipping `recent` where there is anything left.
+// An answer of this length, skipping `recent` where there is anything left.
 export function pickWord(length, recent = new Set()) {
-  const list = WORDS.get(length)?.list ?? [];
+  const list = WORDS.get(length)?.answers ?? [];
   const pool = list.filter((w) => !recent.has(w));
   const from = pool.length ? pool : list;
   return from[randomInt(from.length)];

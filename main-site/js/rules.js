@@ -8,7 +8,7 @@ export const DEFAULT_LENGTH = 5;
 // One more try than the word has letters, never fewer than six. But only
 // where the word list has more words of that length than there would be
 // tries: otherwise a player could simply guess every word there is, so the
-// length stays at six. `poolSize` is how many words of that length exist.
+// length stays at six. `poolSize` is how many answers of that length exist.
 // A round's tries are fixed when it starts and kept with it.
 export function maxGuesses(length, poolSize) {
   return poolSize > length + 1 ? Math.max(MIN_GUESSES, length + 1) : MIN_GUESSES;
@@ -125,21 +125,40 @@ export function normaliseWord(text) {
   return String(text ?? "").trim().toLowerCase();
 }
 
-// The word list, grouped by length. Takes either shape wordlist.json has
-// had: { "5": [...], "6": [...] } or a flat array. Anything that is not
-// plain a to z is dropped.
+// Longer words are left out: past this the board is wider than a phone.
+export const MAX_LENGTH = 14;
+
+// Slurs. They may be typed as a guess, but are never picked as an answer.
+const NEVER_ANSWERS = new Set([
+  "chink", "chinks", "coolie", "coolies", "coon", "coons", "cunt", "cunts",
+  "dyke", "dykes", "fagot", "fagots", "faggot", "faggots", "gook", "gooks",
+  "gypped", "gypping", "gyps", "nigga", "niggas", "niggaz", "nigger", "niggers",
+  "redskin", "redskins", "retard", "retarded", "retards", "slut", "sluts",
+  "squaw", "squaws", "wetback", "wetbacks", "whore", "whores",
+]);
+
+// The word list, grouped by length: `set` is every word that may be
+// guessed, `answers` the words a round may be picked from. Takes either
+// shape wordlist.json has had: { "5": [...], "6": [...] } or a flat array.
+// Anything that is not plain a to z, or longer than MAX_LENGTH, is dropped.
+// An entry with a capital, a name or an abbreviation (Aaron, ACLU), may be
+// guessed but is never an answer, unless the list also has it in lower case.
 export function indexWords(raw) {
   const all = Array.isArray(raw) ? raw : Object.values(raw ?? {}).flat();
   const byLength = new Map();
   for (const item of all) {
     const word = normaliseWord(item);
-    if (!/^[a-z]+$/.test(word)) continue;
-    if (!byLength.has(word.length)) byLength.set(word.length, new Set());
-    byLength.get(word.length).add(word);
+    if (!/^[a-z]+$/.test(word) || word.length > MAX_LENGTH) continue;
+    if (!byLength.has(word.length)) byLength.set(word.length, { set: new Set(), answers: new Set() });
+    const { set, answers } = byLength.get(word.length);
+    set.add(word);
+    if (String(item).trim() === word && !NEVER_ANSWERS.has(word)) answers.add(word);
   }
+  // A length with nothing to pick is not offered at all.
   return new Map(
     [...byLength.entries()]
+      .filter(([, { answers }]) => answers.size)
       .sort(([a], [b]) => a - b)
-      .map(([length, set]) => [length, { set, list: [...set] }])
+      .map(([length, { set, answers }]) => [length, { set, answers: [...answers] }])
   );
 }

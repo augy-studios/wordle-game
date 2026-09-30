@@ -36,7 +36,7 @@ export function wordLengths() {
 // A new practice round's tries, from the word list: see maxGuesses. Six
 // until the list has loaded.
 export function triesFor(length) {
-  return maxGuesses(length, words?.get(length)?.list.length ?? 0);
+  return maxGuesses(length, words?.get(length)?.answers.length ?? 0);
 }
 
 export function isWord(word) {
@@ -44,7 +44,7 @@ export function isWord(word) {
 }
 
 export function randomWord(length) {
-  const list = words?.get(length)?.list;
+  const list = words?.get(length)?.answers;
   if (!list?.length) return null;
   const n = crypto.getRandomValues(new Uint32Array(1))[0];
   return list[n % list.length];
