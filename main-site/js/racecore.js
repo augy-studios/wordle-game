@@ -8,19 +8,37 @@
 // the snapshot every device draws, and the checks every message from another
 // device goes through before it is believed.
 //
-// What a snapshot may show. While a race is on, a player sees their own
-// guesses, letters and marks, and everybody else's marks only: coloured
-// tiles with no letters. The word, and everybody's letters, arrive once the
-// race is over.
+// Two kinds of race.
+//
+// Ranked (the usual one). The server picks one answer per race and every
+// player plays their own ordinary ranked round on it, through /api/round/*.
+// Nobody, the host included, learns the word before their own round is over,
+// so this file never sees a word: a device sends the host its progress
+// (`progress`: the colour pattern of each guess, no letters, and whether it
+// is solved, lost or given up) and the host clamps it, keeps the boards and
+// sends everyone the same snapshot. Letters and the answer never cross the
+// channel at all; a device shows its own from the server.
+//
+// Unranked (a fallback, when the host could not open a ranked race). The
+// host's device picks the word and checks every guess; a guest sends the word
+// it wants to guess, as an `input`. While the race is on a snapshot holds a
+// player's own letters and everybody else's marks only; the word and every
+// letter arrive once the race is over. Nothing goes on the leaderboard.
 
-import { MAX_LENGTH, evaluate, normaliseWord, scoreRound, tally } from "./rules.js";
+import { MAX_LENGTH, bestScore, evaluate, normaliseWord, scoreRound, tally } from "./rules.js";
 
 export const MAX_PLAYERS = 4;
+
+// A ranked race can be joined for this long after the host's round started.
+// The server keeps the same rule (api/_lib/race.js), and has the last word.
+export const RACE_FRESH_MS = 10 * 60 * 1000;
 export const NAME_MAX = 20;
 export const MIN_LENGTH = 2;
 
 const MARKS = new Set(["correct", "present", "absent"]);
 const PHASES = new Set(["lobby", "game", "over"]);
+const STATUSES = new Set(["playing", "solved", "lost", "gaveup"]);
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /* ---- cleaning what other devices send ---- */
 
@@ -63,12 +81,30 @@ export function cleanGuestMessage(m) {
     }
     case "giveup":
       return { type: "giveup", r: int(m.r, 0, 1e6, -1) };
+    case "progress": {
+      const marks = cleanMarkRows(m.marks);
+      if (!marks || !STATUSES.has(m.status)) return null;
+      return { type: "progress", r: int(m.r, 0, 1e6, -1), marks, status: m.status, points: int(m.points, 0, 1e9, 0) };
+    }
     case "ping":
     case "bye":
       return { type: m.type };
     default:
       return null;
   }
+}
+
+// The rows of marks in a `progress` message, or null: at most 64 rows of at
+// most MAX_LENGTH marks, nothing else. The host checks them against the
+// race's own length and tries (applyProgress).
+function cleanMarkRows(rows) {
+  if (!Array.isArray(rows) || rows.length > 64) return null;
+  const out = [];
+  for (const marks of rows) {
+    if (!Array.isArray(marks) || marks.length < 1 || marks.length > MAX_LENGTH || !marks.every((x) => MARKS.has(x))) return null;
+    out.push(marks.slice());
+  }
+  return out;
 }
 
 const REASONS = new Set(["length", "not_in_list", "over"]);
@@ -79,13 +115,15 @@ export function cleanReject(m) {
   return { r: int(m.r, 0, 1e6, 0), reason: m.reason };
 }
 
-function cleanRows(rows, length, tries) {
+function cleanRows(rows, length, tries, ranked) {
   if (!Array.isArray(rows) || rows.length > tries) return null;
   const out = [];
   for (const row of rows) {
     if (!row || !Array.isArray(row.marks) || row.marks.length !== length || !row.marks.every((x) => MARKS.has(x))) return null;
     let guess = null;
-    if (row.guess !== undefined && row.guess !== null) {
+    // A ranked race's snapshot has no letters at all; one that does is not
+    // believed on that point.
+    if (!ranked && row.guess !== undefined && row.guess !== null) {
       if (typeof row.guess !== "string" || row.guess.length !== length || !/^[a-z]+$/.test(row.guess)) return null;
       guess = row.guess;
     }
@@ -101,9 +139,10 @@ export function cleanSnapshot(m) {
   if (!Number.isInteger(m.tries) || m.tries < 1 || m.tries > 64) return null;
   if (!Array.isArray(m.seats) || m.seats.length < 1 || m.seats.length > MAX_PLAYERS) return null;
 
+  const ranked = m.ranked === true;
   const seats = [];
   for (const [i, s] of m.seats.entries()) {
-    const rows = cleanRows(s?.rows ?? [], m.length, m.tries);
+    const rows = cleanRows(s?.rows ?? [], m.length, m.tries, ranked);
     if (!rows) return null;
     seats.push({
       index: i,
@@ -117,7 +156,7 @@ export function cleanSnapshot(m) {
       points: s.points === undefined ? null : int(s.points, 0, 1e9, 0),
     });
   }
-  const answer = m.phase === "over" && typeof m.answer === "string" && m.answer.length === m.length && /^[a-z]+$/.test(m.answer) ? m.answer : null;
+  const answer = !ranked && m.phase === "over" && typeof m.answer === "string" && m.answer.length === m.length && /^[a-z]+$/.test(m.answer) ? m.answer : null;
   return {
     phase: m.phase,
     r: int(m.r, 0, 1e6, 0),
@@ -125,7 +164,12 @@ export function cleanSnapshot(m) {
     you: int(m.you, 0, seats.length - 1, 0),
     length: m.length,
     tries: m.tries,
-    // Only once the race is over.
+    // true: ranked, every device plays its own round on the server. false:
+    // unranked, the host holds the word. null: not decided yet (the lobby).
+    ranked: m.ranked === true ? true : m.ranked === false ? false : null,
+    // The race's id for joining it on the server; only a ranked race has one.
+    raceId: ranked && typeof m.raceId === "string" && UUID.test(m.raceId) ? m.raceId : null,
+    // Unranked only, and only once the race is over.
     answer,
     seats,
   };
@@ -133,21 +177,97 @@ export function cleanSnapshot(m) {
 
 /* ---- the host's boards ---- */
 
+const newBoard = () => ({
+  rows: [], // { guess, marks }; a ranked race's rows have marks only
+  solved: false,
+  over: false,
+  gaveUp: false,
+  endedAt: null,
+  points: 0, // ranked: what the player says they found; unranked: worked out
+});
+
+// A ranked race: one board per player, each fed by that player's own
+// progress. There is no word here: nobody on this device knows it.
+export function createRankedRace(count, length, tries, raceId, startedAt = 0) {
+  return {
+    ranked: true,
+    raceId,
+    secret: null,
+    length,
+    tries,
+    startedAt,
+    boards: Array.from({ length: count }, newBoard),
+  };
+}
+
+// A player who joined after the start, within the window.
+export function addBoard(race) {
+  race.boards.push(newBoard());
+  return race.boards.length - 1;
+}
+
+// What a device tells the host about its own round: the colour pattern of
+// each guess and how it stands. Never a letter, and never the answer: this is
+// the only thing a ranked player's device sends about its guesses.
+export function buildProgress({ r, rows, solved, lost, gaveUp, points }) {
+  return {
+    type: "progress",
+    r,
+    marks: rows.map((row) => row.marks.slice()),
+    status: solved ? "solved" : gaveUp ? "gaveup" : lost ? "lost" : "playing",
+    points,
+  };
+}
+
+// Takes a cleaned `progress` message into board `i` at game time `t`, after
+// the checks only the host can make, since it is the host's snapshot that
+// every other device believes. A claimed state is not taken: a board is solved
+// when its last row is all green, lost when it has used its tries, and given
+// up only when the player said so. Rows only ever grow, and a row once shown
+// never changes. The finish time is the host's clock, not the player's.
+// Returns whether the board changed.
+export function applyProgress(race, i, p, t) {
+  const board = race?.boards[i];
+  if (!board || !race.ranked || board.over) return false;
+  const marks = p.marks;
+  if (marks.length > race.tries || marks.length < board.rows.length) return false;
+  if (!marks.every((row) => row.length === race.length)) return false;
+  if (!board.rows.every((row, k) => row.marks.every((x, c) => x === marks[k][c]))) return false;
+  const allGreen = (row) => row.every((x) => x === "correct");
+  // Nothing is guessed after the word is found.
+  if (marks.slice(0, -1).some(allGreen)) return false;
+
+  const solved = marks.length > 0 && allGreen(marks.at(-1));
+  const spent = marks.length >= race.tries;
+  const gaveUp = p.status === "gaveup" && !solved && !spent;
+  const over = solved || spent || gaveUp;
+  const points = Math.min(p.points, bestScore(race.length, race.tries));
+  const same =
+    marks.length === board.rows.length && over === board.over && solved === board.solved && gaveUp === board.gaveUp && points === board.points;
+  if (same) return false;
+
+  board.rows = marks.map((row) => ({ marks: row.slice() }));
+  board.solved = solved;
+  board.gaveUp = gaveUp;
+  board.points = points;
+  if (over) {
+    board.over = true;
+    board.endedAt = t;
+  }
+  return true;
+}
+
 // One board per player, every one on the same word. `startedAt` is the host's
 // clock when play began; times are measured from it.
 export function createRace(secret, count, tries, startedAt = 0) {
   return {
+    ranked: false,
+    raceId: null,
     secret,
     length: secret.length,
     tries,
     startedAt,
-    boards: Array.from({ length: count }, () => ({
-      rows: [], // { guess, marks }
-      solved: false,
-      over: false,
-      gaveUp: false,
-      endedAt: null,
-    })),
+    boards: Array.from({ length: count }, newBoard),
   };
 }
 
@@ -193,14 +313,16 @@ export function endAll(race, t) {
 
 // A board as a player may see it. `reveal` shows the letters.
 function seatView(board, race, reveal, over) {
+  // A ranked race holds no letters, so there is none to show.
+  const letters = reveal && !race.ranked;
   return {
-    rows: board.rows.map((r) => (reveal ? { guess: r.guess, marks: r.marks } : { marks: r.marks })),
+    rows: board.rows.map((r) => (letters ? { guess: r.guess, marks: r.marks } : { marks: r.marks })),
     solved: board.solved,
     over: board.over,
     gaveUp: board.gaveUp,
     ms: board.endedAt,
     // What each finished the race with; worked out once nobody can use it.
-    ...(over ? { points: board.solved ? scoreRound(board.rows, race.length, race.tries, true) : tally(board.rows, race.tries) } : {}),
+    ...(over ? { points: race.ranked ? board.points : board.solved ? scoreRound(board.rows, race.length, race.tries, true) : tally(board.rows, race.tries) } : {}),
   };
 }
 
@@ -219,7 +341,9 @@ export function buildSnapshot({ phase, r, t, seats, race, plan }, you) {
     you,
     length: race?.length ?? plan.length,
     tries: race?.tries ?? plan.tries,
-    answer: over ? race.secret : undefined,
+    ranked: playing ? race.ranked : null,
+    raceId: playing && race.ranked ? race.raceId : undefined,
+    answer: over && !race.ranked ? race.secret : undefined,
     seats: seats.map((s, i) => ({
       name: s.name,
       connected: s.connected,

@@ -62,6 +62,12 @@ const round = (path, roundId, extra = {}) =>
 export const api = {
   newRound: (length, hardMode) =>
     call("POST", "/api/round/new", { client_key: clientKey(), length, hard_mode: hardMode }),
+  // A network race (js/race.js). The host opens one with its own round; a
+  // guest takes a round of its own in it, on the host's answer, which is
+  // never in the reply. `race` and `race_id` are only sent when racing, so
+  // a solo round works before the server has had its race migration.
+  newRaceRound: (length) => call("POST", "/api/round/new", { client_key: clientKey(), length, race: true }),
+  joinRaceRound: (raceId) => call("POST", "/api/round/new", { client_key: clientKey(), race_id: raceId }),
   state: (roundId) => round("state", roundId),
   guess: (roundId, guess) => round("guess", roundId, { guess }),
   giveUp: (roundId) => round("giveup", roundId),

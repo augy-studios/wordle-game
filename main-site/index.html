@@ -173,7 +173,8 @@
             </section>
         </main>
 
-        <!-- A race over the network: two to four devices, the same word, one board each. js/race.js drives it.
+        <!-- A race over the network: two to four devices, the same word, one board each, ranked
+             (or unranked, when the host cannot open a ranked one). js/race.js drives it.
              The solo game above is left as it was, and comes back when this closes. -->
         <main class="race" id="raceView" hidden aria-labelledby="raceHeading">
             <h2 id="raceHeading" class="visually-hidden">Race over the network</h2>
@@ -182,21 +183,26 @@
                 <h3 class="race-title">Race over the network</h3>
                 <p class="mode-note">
                     Two to four devices race to solve the same word, each on its own board, and you see how the
-                    others are getting on as coloured tiles. Races are not ranked. Your round in progress is kept and
-                    comes back afterwards.
+                    others are getting on as coloured tiles. Races are ranked: everybody plays their own round on the
+                    same word, and a solved one can go on the leaderboard. Nobody sees the word before their own round
+                    is over. If the host cannot reach the game server, the race is played unranked instead.
+                </p>
+                <p class="mode-note race-warn" id="raceSoloWarn" hidden>
+                    You have a round with a guess in it. Racing starts a new round for you, so that one is given up
+                    and counts as a loss. Tap the button twice to go ahead.
                 </p>
                 <label for="raceName" class="modal-section-label">Your name in the race</label>
                 <input id="raceName" class="field" type="text" placeholder="Your name" maxlength="20"
                     autocomplete="nickname" spellcheck="false" enterkeyhint="done">
                 <button class="btn btn-primary" type="button" id="raceHostBtn">
-                    <span data-icon="people"></span>Host a race
+                    <span data-icon="people"></span><span class="race-btn-label" id="raceHostLabel">Host a race</span>
                 </button>
                 <form class="race-join" id="raceJoinForm" autocomplete="off" novalidate>
                     <label for="raceJoinCode" class="modal-section-label">Or join with a code</label>
                     <div class="name-row">
                         <input id="raceJoinCode" class="field code-field" type="text" placeholder="Code" maxlength="9"
                             autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go">
-                        <button class="btn btn-primary" type="submit">Join</button>
+                        <button class="btn btn-primary" type="submit"><span class="race-btn-label" id="raceJoinLabel">Join</span></button>
                     </div>
                 </form>
                 <button class="btn btn-quiet" type="button" id="raceBackBtn">Back to my round</button>
@@ -204,6 +210,13 @@
 
             <section class="race-panel glass" id="raceLobby" hidden>
                 <h3 class="race-title">Race lobby</h3>
+                <p class="mode-note">
+                    A ranked race: each player's round can go on the leaderboard. If the host cannot reach the game
+                    server when the race starts, it is played unranked and every screen says so.
+                </p>
+                <p class="mode-note race-warn" id="raceSoloNote" hidden>
+                    Starting the race gives up your round in progress, which counts as a loss.
+                </p>
                 <div class="race-invite host-only">
                     <p class="code-big" id="raceCode"></p>
                     <div class="qr" id="raceQr"></div>
@@ -230,6 +243,7 @@
 
             <section class="race-play" id="racePlay" hidden>
                 <div class="round-meta">
+                    <span id="raceModeChip" class="chip"></span>
                     <span id="raceMeta" class="chip"></span>
                     <button class="btn btn-quiet pill race-stop" type="button" id="raceGiveUpBtn" aria-label="Give up this board">
                         <span data-icon="flag"></span><span class="race-btn-label" id="raceGiveUpLabel">Give up</span>
@@ -241,16 +255,46 @@
                 <div id="raceBoard" class="guesses" role="group" aria-label="Your guesses"></div>
                 <p id="raceFeedback" class="feedback" role="status" aria-live="polite"></p>
                 <p id="raceAnnounce" class="visually-hidden" role="status" aria-live="polite"></p>
+                <button class="btn btn-quiet pill" type="button" id="raceRetryBtn" hidden>
+                    <span data-icon="refresh"></span>Try joining again
+                </button>
                 <div id="raceKeyboard" class="keyboard" role="group" aria-label="Keyboard"></div>
+
+                <!-- This player's own round, once it is over: the same score and leaderboard form as the solo game. -->
+                <section id="raceResult" class="race-result" hidden aria-labelledby="raceResultTitle">
+                    <h3 id="raceResultTitle" class="result-title" tabindex="-1"></h3>
+                    <p id="raceResultScore" class="result-score"></p>
+                    <form id="raceSubmitForm" class="submit" autocomplete="off">
+                        <label for="raceNameInput" class="submit-label">Add this round to the leaderboard</label>
+                        <div class="name-row">
+                            <input id="raceNameInput" class="field" type="text" placeholder="Your name" maxlength="20"
+                                autocomplete="nickname" spellcheck="false" enterkeyhint="done">
+                            <button id="raceSubmitBtn" class="btn btn-primary" type="submit">Add</button>
+                        </div>
+                        <p id="raceSubmitMsg" class="submit-msg" role="status" aria-live="polite"></p>
+                        <p class="submit-note">Names are shared: anyone who picks the same one shares its entry.</p>
+                    </form>
+                    <div id="raceSubmitted" class="submitted hidden" role="status">
+                        <span class="ok-icon" data-icon="check"></span>
+                        <p id="raceSubmittedText"></p>
+                    </div>
+                    <div class="race-row">
+                        <button id="raceBoardBtn" class="btn btn-quiet pill" type="button">
+                            <span data-icon="trophy"></span>Leaderboard
+                        </button>
+                    </div>
+                </section>
                 <ul class="race-others" id="raceOthers" aria-label="The other players"></ul>
                 <p class="play-hint">
-                    The host checks every guess, so a guess shows once it has been confirmed. You see the others'
-                    colours, never their letters, until the race is over.
+                    Your guesses are checked by the game server, as in a solo round, and nobody sees the word before
+                    their own round is over. You see the others' colours, never their letters. An unranked race is
+                    checked by the host instead, and nothing in it goes on the leaderboard.
                 </p>
             </section>
 
             <section class="race-panel glass" id="raceOver" hidden>
                 <h3 class="race-title" id="raceOverTitle"></h3>
+                <p class="race-row"><span id="raceOverMode" class="chip"></span></p>
                 <p class="race-answer" id="raceAnswer"></p>
                 <ol class="race-standings" id="raceStandings"></ol>
                 <div class="race-row">
@@ -259,6 +303,7 @@
                     <button class="btn btn-quiet" type="button" data-race-leave><span class="race-btn-label">Leave</span></button>
                 </div>
                 <p class="mode-note guest-only">The host can start another race with a new word.</p>
+                <p class="mode-note" id="raceOverNote"></p>
             </section>
 
             <p class="race-status" id="raceStatus" role="status" aria-live="polite"></p>
@@ -304,7 +349,9 @@
             <p class="help-text">Giving up, or leaving a ranked round once you have guessed, counts as a loss.</p>
             <p class="modal-section-label">Races</p>
             <p class="help-text">The people button starts a race over the network: two to four devices solve the same
-                word at once, and you see the others' colours as they go. Races are not ranked.</p>
+                word at once, and you see the others' colours as they go. Races are ranked, each player's round on its
+                own, and nobody sees the word before their own round is over. If the host cannot reach the game
+                server, the race is played unranked and says so.</p>
         </div>
     </div>
 

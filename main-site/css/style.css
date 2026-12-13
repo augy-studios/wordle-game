@@ -142,6 +142,8 @@ body {
 /* The game card. Panels swap with a class flip; the entrance is CSS. */
 .game { padding: 22px 20px; }
 .game .hidden { display: none !important; }
+/* The solo game steps aside for a race (js/race.js); .card's display would otherwise win. */
+main.game[hidden] { display: none !important; }
 
 .panel {
   width: 100%;
@@ -776,6 +778,33 @@ body {
   white-space: nowrap;
 }
 .race-other-score { font-variant-numeric: tabular-nums; color: var(--muted-strong); }
+
+/* A player's own ranked round once it is over, the way the solo game shows it. */
+.race .hidden { display: none !important; }
+.race-result {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: center;
+  animation: panel-in 0.2s ease;
+}
+.race-result p { color: var(--ink); }
+.race-result .submit-msg {
+  min-height: 1.2em;
+  font-size: 0.85rem;
+  color: var(--error);
+}
+.race-result .submit-note {
+  font-size: 0.8rem;
+  color: var(--muted);
+}
+.race-result .submitted p { color: var(--ok); }
+.race-warn { color: var(--warn); }
+.race-panel .race-warn,
+.race .race-warn { text-align: center; }
+.race-panel .race-row .chip { margin: 0 auto; }
 
 /* Update bar, per docs/update-bar-spec.md. Quieter than the header, full width,
    tinted enough to read as a notice. */

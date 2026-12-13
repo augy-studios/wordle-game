@@ -41,7 +41,7 @@ let giveUpTimer = null;
 
 const isLive = (r) => Boolean(r) && !r.solved && !r.lost;
 
-function fromView(v) {
+export function fromView(v) {
   return {
     mode: "ranked",
     id: v.round_id,
@@ -518,30 +518,41 @@ function finish() {
   if (canSubmit && prefs.auto_submit && prefs.name) submitAs(prefs.name, true);
 }
 
-// Adds the round under a name, typed or saved. Any name that goes through
-// becomes the saved one.
-async function submitAs(name, auto = false) {
-  const msg = $("submitMsg");
-  $("submitBtn").disabled = true;
-  msg.textContent = auto ? `Adding as ${name}.` : "";
+// Adds a ranked round under a name, typed or saved. Any name that goes through
+// becomes the saved one. `els` are the form's own elements, so the race
+// screen (js/race.js) submits its round the same way: { btn, msg, form,
+// done, text, claimed }, where `claimed` hides the form for a round that
+// cannot be added.
+export async function submitRound(roundId, name, auto, els) {
+  els.btn.disabled = true;
+  els.msg.textContent = auto ? `Adding as ${name}.` : "";
   try {
-    const r = await api.submit(round.id, name);
+    const r = await api.submit(roundId, name);
     saveSettings({ name: r.name });
     const rounds = r.rounds === 1 ? "1 round" : `${r.rounds} rounds`;
-    $("submittedText").textContent =
+    els.text.textContent =
       `Added as ${r.name}. Best score ${r.best_score}, ranked ${r.rank}. ` +
       `Total ${r.total} over ${rounds}, ranked ${r.total_rank}.`;
-    $("submitForm").classList.add("hidden");
-    $("submitted").classList.remove("hidden");
+    els.form.classList.add("hidden");
+    els.done.classList.remove("hidden");
   } catch (err) {
-    if (err.code === "offline") msg.textContent = "No connection. Try again once you are back online.";
-    else if (auto && err.status === 400) msg.textContent = "Your saved name was refused, so this round was not added. Change it in Settings.";
-    else if (auto && err.status !== 409 && err.status !== 410) msg.textContent = "This round could not be added automatically. Try the button.";
-    else msg.textContent = err.message || "That did not go through. Try again in a moment.";
-    if (["already_submitted", "expired", "flagged"].includes(err.code)) $("submitForm").classList.add("hidden");
-    else $("submitBtn").disabled = false;
+    if (err.code === "offline") els.msg.textContent = "No connection. Try again once you are back online.";
+    else if (auto && err.status === 400) els.msg.textContent = "Your saved name was refused, so this round was not added. Change it in Settings.";
+    else if (auto && err.status !== 409 && err.status !== 410) els.msg.textContent = "This round could not be added automatically. Try the button.";
+    else els.msg.textContent = err.message || "That did not go through. Try again in a moment.";
+    if (["already_submitted", "expired", "flagged"].includes(err.code)) els.form.classList.add("hidden");
+    else els.btn.disabled = false;
   }
 }
+
+const submitAs = (name, auto = false) =>
+  submitRound(round.id, name, auto, {
+    btn: $("submitBtn"),
+    msg: $("submitMsg"),
+    form: $("submitForm"),
+    done: $("submitted"),
+    text: $("submittedText"),
+  });
 
 function onSubmit(event) {
   event.preventDefault();
@@ -655,7 +666,22 @@ function pendingOffline(saved) {
   };
 }
 
+// A tab that was in a network race when it reloaded: the race (js/race.js)
+// takes it back, and starting a round now would end the player's race round
+// on the server. Closing the race screen starts or resumes one (resumeSolo).
+const racing = () => {
+  try {
+    return sessionStorage.getItem("wordle.raceActive") !== null;
+  } catch {
+    return false;
+  }
+};
+
 async function resumeOrStart() {
+  if (racing()) {
+    round = null;
+    return;
+  }
   const saved = store.getJson(ROUND_STORAGE);
 
   if (saved?.mode === "practice") {
@@ -701,6 +727,30 @@ function onLengthChange(e) {
     return;
   }
   if (isLive(round)) say(`${length} letters from the next round.`);
+}
+
+// What a network race (js/race.js) asks of the solo game.
+//
+// Whether a ranked round with a guess in it is under way: starting a round of
+// the race's would end it as a loss, so the race screen warns first, the way
+// Give up does.
+export const soloAtStake = () => isLive(round) && round.mode === "ranked" && round.rows.length > 0;
+
+// The race has started a ranked round, which ended this one on the server: a
+// loss if it had a guess, nothing if it had not. Forget it here too.
+export function endedByRace() {
+  if (!round || round.mode !== "ranked" || !isLive(round)) return;
+  if (round.rows.length && !round.recorded) {
+    round.recorded = true;
+    recordLocal({ won: false, guesses: round.rows.length });
+  }
+  store.remove(ROUND_STORAGE);
+  round = null;
+}
+
+// Back from a race: a new round, if the race took the old one.
+export function resumeSolo() {
+  if (!round) start();
 }
 
 export function initGame() {

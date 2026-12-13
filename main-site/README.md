@@ -31,13 +31,13 @@ Settings and Theme.
 | Module | What it does |
 | --- | --- |
 | `app.js` | Boot, and the theme modal wiring. |
-| `game.js` | The board, keyboard, ranked and practice rounds, resuming, giving up and the result. |
+| `game.js` | The board, keyboard, ranked and practice rounds, resuming, giving up and the result; and the leaderboard submit that the race screen shares. |
 | `rules.js` | Marking a guess, hard mode, scoring, reading the word list. Shared with `api/`. |
 | `words.js` | Loads `wordlist.json` for practice rounds and checking guesses before they are sent. |
 | `api.js` | Calls to `/api/`, and this browser's random `client_key`. |
 | `net.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
-| `race.js` | Network races on top of `net.js`: the lobby, hosting, joining, the messages, and the race screen. |
-| `racecore.js` | The host's side of a race with no page attached: every board, the standings, the snapshot, and the checks every message from another device goes through. Tested by `scripts/test-race.mjs`. |
+| `race.js` | Network races on top of `net.js`: the lobby, hosting, joining, each player's own ranked round, the messages, and the race screen. |
+| `racecore.js` | The host's side of a race with no page attached: every board, ranked progress, the standings, the snapshot, and the checks every message from another device goes through. Tested by `scripts/test-race.mjs`. |
 | `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `stats.js` | The stats window: this device's record and the ranked one from the database. |
 | `leaderboard.js` | The leaderboard window, both boards. |
@@ -55,7 +55,8 @@ client key that ties this browser to its own ranked rounds, and, for races, a
 random id that keeps a seat across a reload (`wordle.raceId`), the last code
 joined (`wordle.lastCode`), the code hosted (`wordle.hostCode`) and the name
 used in a race (`wordle.raceName`). In session storage, per tab:
-`wordle.relayCode` and `wordle.raceActive`.
+`wordle.relayCode`, `wordle.raceActive` and `wordle.raceRound` (this tab's
+round in the race on screen, so a reload takes it back).
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -84,11 +85,9 @@ same word** at once, each on their own board. The people button in the top bar
 opens the panel: Host a race, or Join with a code. A join link is
 `/join?id=CODE` (`vercel.json` rewrites `/join` to the page, and `sw.js` serves
 it the cached page), which opens the panel with the code filled in and joins
-at once; so does `/?id=CODE`. The solo round in progress is not touched: it is
-saved after every guess as always, the race takes over the screen, and leaving
-it brings the round back as it was. Races are **unranked**: no leaderboard
-submission, no ranked stats, nothing in this device's stats, and no API beyond
-`/api/turn`.
+at once; so does `/?id=CODE`. The solo game steps aside while the race is on
+screen. Races are **ranked** (see below), and fall back to **unranked** when
+the host cannot open a ranked one.
 
 **The race.** The host shows the code in large type, the link and a centred QR
 code with its white quiet zone, a word length picker (from the lengths the
@@ -99,40 +98,93 @@ guesses they have made. A board ends when it is solved, runs out of tries (one
 more than the word has letters, never fewer than six, as in a normal round) or
 gives up (twice, so a slip does not end it). When every board has ended the
 standings show: solved boards first, by fewer guesses and then who finished
-first, then the rest by the points their guesses found (`tally` in
-`js/rules.js`). Solved boards also show their score from `scoreRound`, as a
-practice round would. The word is shown, and the host can **Play again** with a
-new word, or go back to the lobby for more players; the host can also end the
-race for everyone, twice. A guest that reloads or drops mid race comes back to
-its own board with the same code and the same seat (a host that reloads returns
+first (by the host's clock), then the rest by the points their guesses found
+(`tally` in `js/rules.js`). Solved boards also show their score. The host can
+**Play again** with a new word (a new race, so a new `race_id`), or go back to
+the lobby for more players; the host can also end the race for everyone,
+twice, which gives up every board still going, on every device. A guest that
+reloads or drops mid race comes back to its own board with the same code and
+the same seat, and to its own round on the server (a host that reloads returns
 to its lobby on the same code, but its race is lost); a guest silent for 6
 seconds is dropped, and a board whose player has gone does not hold the race up.
-A race that has started cannot be joined by somebody new.
 
-**The host runs every board**, strictly as `docs/STUN-p2p-spec.md` describes.
-A guest sends `input` (the word it wants to guess); the host checks it (the
-race has started, the board is live, the word has the right length and is in
-the word list, or is the answer) and marks it with `js/rules.js`, the same
-rules practice rounds use, and sends each guest a full snapshot on every
-change and 20 times a second. A guest shows a guess only once a snapshot has
-it, flipping the tiles when it is exactly one on, and a refused guess comes
-back as `reject` with the reason. Snapshots carry the host's time, and a
-guest that hears nothing for 2 seconds says the link looks stale. Guests
-`ping` once a second, and the host drops one it has not heard from. Every
-message is checked against an allowlist of types and clamped before it is
-believed (`js/racecore.js`), unknown types are ignored, and names are only ever
-drawn as text. `hello` carries the protocol version; a host on a different one
-answers `reload`. A fifth player gets `full`, and one arriving after the start
-gets `started`.
+**Ranked.** The host's device asks `POST /api/round/new` with
+`{ client_key, length, race: true }`. The server makes the host an ordinary
+ranked round (never hard mode) and a `race_id`, and keeps the word. Every other
+device asks `{ client_key, race_id }` and gets a ranked round of its own, in
+its own `wordle_rounds` row with its own `client_key`, on the host's word,
+length and tries; the reply never has the word. The rules for who may join are
+in `api/_lib/race.js` and tested in `scripts/test-race.mjs`: four players at
+most (the guest that loses a race for the last seat deletes its round and gets
+`409 race_full`), ten minutes after the host's round started (`410 race_over`),
+and a device that already has a round in the race gets the same one back, which
+is how a reload carries on. Each player then plays the same way as in the solo
+game, through `/api/round/guess`, `giveup` and `state`, with the same scoring
+and the same anti-cheat, and submits a solved round to the leaderboard through
+`/api/leaderboard/submit` with the same form once the round is over. **Nobody
+learns the word before their own round is over, the host included**: the host's
+device never has it. A player who joins after the start, inside the ten
+minutes, joins ranked too: the host seats them and gives them a board, and
+their device asks for a round as soon as it sees the race.
 
-**The word stays on the host.** The host picks it with `randomWord` from the
-same answer pool as offline practice (so names and the `NEVER_ANSWERS` slurs are
-never answers). While the race is on, a snapshot holds a player's own letters
-and marks, and every other player's marks only; the word and everyone's letters
-are only sent once the race is over, so a guest cannot read them out of the
-traffic. **During the race the host's own device has the word**, so a host that
-looks in the console can see it. That is fine for a game between friends, and
-is why races are unranked.
+Starting or joining a race starts a ranked round for this player, which ends
+their other live rounds like any new round: a solo round with a guess in it is
+a loss, one without is deleted. So the race screen asks first, the way Give up
+does: with such a round, the first tap on Host a race or Join only says so,
+and the second goes ahead (a join link opens the first screen rather than
+joining). `soloAtStake()` in `js/game.js` says whether there is one. A reload
+in the middle of a race does not start a solo round meanwhile
+(`wordle.raceActive`), since that would end the race round.
+
+**What crosses the channel** in a ranked race: the lobby, the host's start
+(`raceId`, length and tries in the snapshot), each player's progress and the
+standings. A player's progress is `{ type: "progress", r, marks, status,
+points }`, sent to the host after every guess and repeated once a second while
+the host is behind: `marks` is the colour pattern of each guess so far, and
+nothing else about it. **No letter and no word is ever sent**, in either
+direction, before or after a round is over; a device shows its own letters and,
+once its own round is over, the word, from the server's reply. The host checks
+progress with `applyProgress` in `js/racecore.js`: right length, no more rows
+than tries, rows only ever grow and a row shown never changes, nothing after an
+all green row, points clamped to the best score. A claimed `solved` or `lost`
+is not taken at its word: a board is solved when its last row is all green and
+lost when it has used its tries, and the finish time is the host's clock. The
+host then sends every device the same snapshot on every change and 20 times a
+second. Others show as coloured tiles; the snapshot has no `guess` fields at
+all, and a page ignores any it is sent. A player can lie about their own
+progress, which only changes the standings on screen: their score and the
+leaderboard are the server's.
+
+A guest whose own join fails (offline, the race full, too late, or the server
+erroring) sees why on its board, with **Try joining again**; it cannot play a
+ranked race unranked, since nobody on the channel has the word.
+
+**Unranked fallback.** If the host's `race: true` call fails for any reason
+(offline, a 4xx or 5xx, or migration 004 not run, which makes the function call
+fail), the host picks the word on its own device from the same answer pool as
+offline practice (so names and the `NEVER_ANSWERS` slurs are never answers),
+and the race is played as races were before ranking, the host authoritative per
+`docs/STUN-p2p-spec.md`: a guest sends `input` (the word it wants to guess),
+the host checks it (the race has started, the board is live, the word has the
+right length and is in the word list, or is the answer), marks it with
+`js/rules.js`, and sends each guest a full snapshot; a refused guess comes back
+as `reject` with the reason. While it is on, a snapshot holds a player's own
+letters and marks, and every other player's marks only; the word and everyone's
+letters are sent once the race is over. During an unranked race the host's own
+device has the word, so a host that looks in the console can see it, which is
+why nothing in it is ranked: no leaderboard submission, no ranked stats, and
+nothing in this device's stats. Every screen of it says **Unranked**: the chip
+by the board, the standings and a note under them, and the host's status line
+says why. The next race the host starts tries ranked again.
+
+**Messages in both modes.** Snapshots carry the host's time, and a guest that
+hears nothing for 2 seconds says the link looks stale. Guests `ping` once a
+second, and the host drops one it has not heard from. Every message is checked
+against an allowlist of types and clamped before it is believed
+(`js/racecore.js`), unknown types are ignored, and names are only ever drawn as
+text. `hello` carries the protocol version; a host on a different one answers
+`reload`. A fifth player gets `full`, and one arriving after the start of an
+unranked race, or after the ten minutes of a ranked one, gets `started`.
 
 **Leaving.** A guest leaving on purpose sends `bye` and frees its seat. With
 nobody left in the lobby the code is retired for a fresh one, so a code shown
@@ -182,6 +234,8 @@ started it, and the answer is only in a reply once the round is over.
 | Endpoint | Body | Returns |
 | --- | --- | --- |
 | `POST /api/round/new` | `client_key, length?, hard_mode?` | the round view |
+| `POST /api/round/new` | `client_key, length?, race: true` | the round view and `race_id`: a race's host round (never hard mode) |
+| `POST /api/round/new` | `client_key, race_id` | a round of this client's own in that race, on the host's word, length and tries, with `race_id`; never the word. `404 no_race`, `409 race_full`, `410 race_over`. The same round again if this client has one |
 | `POST /api/round/guess` | `round_id, client_key, guess` | the round view, with the new row |
 | `POST /api/round/state` | `round_id, client_key` | the round view |
 | `POST /api/round/giveup` | `round_id, client_key` | the round view, with `answer` |
@@ -211,9 +265,12 @@ The round view:
 
 Errors are `{ "error": code, "message"? }` with a matching status: `400` bad
 input or a guess the rules refuse (`wrong_length`, `not_in_list`,
-`hard_mode`, each with a message to show), `404` no such round, `409` round
-over, busy or flagged, `410` round or submission more than a day old, `503`
-Supabase not configured.
+`hard_mode`, each with a message to show) or a bad `race`/`race_id`, `404` no
+such round or race (`no_race`), `409` round over, busy, flagged or a full race
+(`race_full`), `410` round or submission more than a day old, or a race
+started more than ten minutes ago (`race_over`), `503` Supabase not
+configured. A race call before migration 004 is applied fails as an upstream
+error (`502`), which the page answers by playing the race unranked.
 
 Once a round is over the view also has `answer`, and `leaderboard_ok`: false
 on a solved round means the anti-cheat flagged it.
@@ -242,6 +299,11 @@ Kept simple, and all on the server:
   submitted, and the result says why.
 - Submitting needs the `client_key` that played the round. Another browser's
   round reads as `404`.
+- In a race, each player's round is a normal row and is judged the same way;
+  the word is not sent to anyone before their own round is over. What cannot
+  be stopped is a player who has finished telling the others the word by
+  another route, or being told it by the host's tab. The same word in one
+  race is the design, so race scores are only as honest as the room.
 
 There is no rate limiting on the game endpoints. (`/api/turn` has one, a Vercel
 Firewall rule: see above.)

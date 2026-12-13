@@ -4,8 +4,9 @@ Guess the hidden word, from 4 to 14 letters, in six tries or more. Ranked
 rounds go on the leaderboard, and practice rounds work offline.
 
 Race two to four friends over the network: everyone solves the same word on
-their own device, and each sees how the others are getting on. Races are not
-ranked.
+their own device, and each sees how the others are getting on. Races are
+ranked: each player's round goes on the leaderboard like any other (when the
+game server cannot be reached, the host's race is played unranked instead).
 
 Live at <https://wordle.uwuapps.org>. A PWA and its game API, both on Vercel.
 
@@ -22,8 +23,12 @@ Live at <https://wordle.uwuapps.org>. A PWA and its game API, both on Vercel.
 them, and anyone in a race sees the others' public IP addresses, as in any
 direct connection. When the relay is used, Cloudflare also sees the IP
 addresses and how much traffic passes, never the guesses: the data channel is
-DTLS encrypted end to end. A race's word and guesses stay on the players'
-devices; nothing about a race is sent to the leaderboard or the database.
+DTLS encrypted end to end. In a ranked race the word and the letters of a
+guess never cross the channel at all, only colours; each player's guesses go to
+the game server like a solo round's, and a solved round is added to the
+leaderboard the same way. In an unranked race (the fallback) the word and
+guesses stay on the players' devices and nothing is sent to the leaderboard or
+the database.
 
 ## Layout
 
@@ -99,14 +104,50 @@ everyone then guesses the same word on their own board at once, seeing the
 others' progress as coloured tiles without letters. A board ends when it is
 solved, runs out of tries or gives up; when every board has ended, the
 standings show (solved first, by fewer guesses then who was quicker; then by
-points found) with the word, and the host can play again with a new word.
+points found), and the host can play again with a new word.
 
-The host is authoritative: it picks the word from the same pool practice
-rounds use, checks every guess and marks it with `js/rules.js`, and sends each
-player a full snapshot on every change and 20 times a second. A guest never
-has the word, nor another player's letters, until the race is over. Races are
-unranked: they do not touch the leaderboard, ranked stats or this device's
-stats, and the solo round in progress is kept and comes back afterwards.
+**Races are ranked.** When the host starts, its device asks the server to open
+a race: `POST /api/round/new` with `race: true` makes an ordinary ranked round
+for the host and a `race_id`. The server picks one word per race and keeps it.
+Every other player's device asks with `{ race_id }` and gets a ranked round of
+its own on that same word, length and tries (`api/_lib/race.js`: four players
+at most, joinable for ten minutes after the host's round started, the same
+round back for a device that asks again, and a guest that loses the race for
+the last seat gives it back). From there a player guesses through
+`/api/round/guess`, `giveup` and `state`, and adds a solved round to the
+leaderboard through `/api/leaderboard/submit`, exactly as in the solo game:
+same scoring, same anti-cheat, same submit form once the round is over. A race
+is never hard mode. **Nobody learns the word before their own round is over,
+the host included**; the host's device never has it. Players who arrive after
+the start but inside the ten minutes join ranked as well.
+
+**What crosses the channel.** Only the lobby, the host's start (its `race_id`
+and length), each player's progress, and the standings. A player's progress
+(`progress`, sent to the host after every guess) is the colour pattern of each
+guess, never a letter, plus solved, lost or given up; the host checks it
+against the race's length and tries, works solved and lost out from the marks
+itself rather than believing the claim, takes the finish time from its own
+clock, and sends everyone the same snapshot on every change and 20 times a
+second. A device shows its own letters, and the word once its own round is
+over, from the server.
+
+**Starting a race starts a ranked round for you**, which ends your other live
+round the way any new round does: a solo round with a guess in it becomes a
+loss, one without is deleted. So the race screen asks first, like Give up: the
+first tap on Host a race or Join says so, and a second goes ahead (a join link
+opens the first screen instead of joining straight away). Practice rounds are
+untouched. Leaving a race does not end your round, but the next round you start
+does, as always. End race gives up every board still going, on every device.
+
+**The unranked fallback.** If the host cannot open a ranked race when it
+starts (offline, the server answering an error, or migration 004 not applied
+yet), the race is played as before and says **Unranked** on every screen and
+in the standings: the host's device picks the word from the pool practice
+rounds use, checks every guess and marks it with `js/rules.js`, a guest sends
+the word it wants to guess, and nothing goes to the leaderboard, the ranked
+stats or this device's stats. A guest cannot play a ranked race unranked,
+since nobody holds its word: if its own join fails, it sees why (full, too
+late, no connection) and can try again.
 
 Pairing is per `docs/STUN-p2p-spec.md`, with the Cloudflare TURN fallback of
 `docs/CFTURN-p2p-spec.md`. Same wifi, or a hotspot from one of the devices, is
@@ -115,9 +156,11 @@ of the app works offline.
 
 ## First setup
 
-1. Run `migrations/001_wordle_schema.sql`, `002_wordle_anticheat.sql` and
-   `003_wordle_tries_by_length.sql`, in that order, in the Supabase SQL
-   editor.
+1. Run `migrations/001_wordle_schema.sql`, `002_wordle_anticheat.sql`,
+   `003_wordle_tries_by_length.sql` and `004_wordle_race.sql`, in that order,
+   in the Supabase SQL editor. Run 004 before deploying the site version that
+   starts ranked races; until it is applied, solo rounds are unaffected and
+   races fall back to unranked.
 2. On the Vercel project (root directory `main-site`), set `SUPABASE_URL`
    and `SUPABASE_SERVICE_KEY` for the shared uwuapps project, and, for the
    relay, `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN` (a key made under
@@ -166,6 +209,7 @@ the next number.
 | `001_wordle_schema.sql` | The rounds and leaderboard tables, both leaderboard views, and the start round, submit, stats and prune functions. |
 | `002_wordle_anticheat.sql` | Guess times and a flag on each round; submit needs the playing browser's `client_key` and refuses flagged rounds. |
 | `003_wordle_tries_by_length.sql` | Each round keeps its number of tries; start round takes it, and stats count wins past six guesses. |
+| `004_wordle_race.sql` | Ranked network races: a `race_id` on each round, and start round takes it (the five argument version is dropped so existing calls resolve to the new one). Needed for ranked races; without it a race is unranked. |
 
 Every table has row level security on with no policies. Only the service role
 key, used by the Vercel functions, can read or write.
@@ -192,7 +236,7 @@ node scripts/test-race.mjs
 | `check-precache.mjs` | A `PRECACHE` entry is missing on disk, or a module, stylesheet or the word list is not precached. |
 | `check-theme.mjs` | A page's pre-paint script drifts from the hours or key in `js/theme.js`. `404.html` is skipped until it is on the theme system. |
 | `check-turn.mjs` | A `turn:` or `turns:` URL, or (with the variables set in the shell) a Cloudflare key ID or API token, appears in anything the browser can load. |
-| `test-race.mjs` | A race rule breaks: the checks on every message, the host's boards and standings, or a snapshot that shows the word or another player's letters before the race is over. |
+| `test-race.mjs` | A race rule breaks: the checks on every message, the host's boards, ranked progress and standings, who may join a ranked race (four players, ten minutes, the same round back, a full race), the API refusing to tell a guest the word, or a snapshot or message that shows the word or a letter early, in either mode. |
 
 ## Not done yet
 

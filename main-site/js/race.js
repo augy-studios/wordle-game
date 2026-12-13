@@ -2,8 +2,24 @@
 // their own board. One device hosts and shows a code, a link and a QR code;
 // the others join with any of them. The host starts the race, everybody
 // guesses at once with the others' progress in view, and the race is over
-// when every board has been solved, lost or given up. Races are unranked:
-// nothing here touches the leaderboard or the ranked stats.
+// when every board has been solved, lost or given up.
+//
+// Races are ranked. The host asks the server to open a race (POST
+// /api/round/new with race: true); the server picks the word, keeps it, and
+// gives every player a ranked round of their own on it (a guest's device
+// asks with the race's id). Each player then guesses through the same
+// /api/round/* calls as in the solo game and submits to the leaderboard the
+// same way, with the same scoring and anti-cheat. Nobody learns the word
+// before their own round is over, the host included; the host's device never
+// has it.
+//
+// If the host cannot open a ranked race (offline, the server erroring, or the
+// race migration not yet applied), the race is played unranked instead, as
+// before: the host's device picks the word from the same pool practice rounds
+// use and checks every guess, nothing goes to the leaderboard, and every
+// screen says Unranked. A guest cannot play a ranked race unranked, since
+// nobody on the channel holds its word: if its own join fails it sees why and
+// can retry.
 //
 // Pairing is js/net.js, per docs/STUN-p2p-spec.md: PeerJS's public broker
 // introduces the devices, then they talk directly. A guest that cannot reach
@@ -11,31 +27,38 @@
 // (docs/CFTURN-p2p-spec.md). Same wifi, or a hotspot from one of the devices,
 // is still the most reliable.
 //
-// The host is authoritative, as the spec asks. Its device picks the word from
-// the same pool practice rounds use, checks every guess (length, the word
-// list) and marks it with js/rules.js. A guest only sends the word it wants
-// to guess, as an `input`. The host sends every guest a full snapshot on
-// every change and 20 times a second. A guest does not show a guess until a
-// snapshot has it. While the race is on, a snapshot holds a player's own
-// letters and everybody else's marks only, so the others show as coloured
-// tiles without letters; the word and every letter come once it is over.
+// The host is authoritative for the standings: it keeps every board, checks
+// what each device reports about its own, and sends every guest a full
+// snapshot on every change and 20 times a second. In a ranked race the
+// channel carries colour patterns only, never a letter and never the word:
+// the host sees each player's marks and others see them as coloured tiles.
+// A device shows its own letters, and the word once its own round is over,
+// from the server. In an unranked race the host holds the word, and a guest
+// sends the word it wants to guess; a snapshot then holds a player's own
+// letters and everybody else's marks only, and the word and every letter
+// come once the race is over.
 //
 // Messages, beyond the spec's hello, state, bye and full:
 //
-//   { type: "input", r, guess }   guest to host: a guess in race r
-//   { type: "giveup", r }         guest to host: ends this guest's own board
+//   { type: "progress", r, marks, status, points }
+//                                 guest to host, ranked: this guest's guesses
+//                                 as colour patterns, and how it stands
+//   { type: "input", r, guess }   guest to host, unranked: a guess in race r
+//   { type: "giveup", r }         guest to host, unranked: ends its board
 //   { type: "ping" }              guest to host: the heartbeat
-//   { type: "reject", r, reason } host to guest: the guess was not taken
-//                                 (length, not_in_list or over)
-//   { type: "started" }           host to guest: the race is on, so a new
-//                                 guest cannot sit down
+//   { type: "reject", r, reason } host to guest, unranked: the guess was not
+//                                 taken (length, not_in_list or over)
+//   { type: "started" }           host to guest: the race is on and cannot be
+//                                 joined
 //   { type: "reload" }            host to guest: protocol mismatch
 //   { type: "closed" }            host to guest: the host stopped
 //
 // See js/racecore.js for the rules and for the shape of a snapshot.
 //
-// The solo game is not touched. Opening this hides it, js/game.js ignores the
-// keys while it is hidden, and closing brings it back as it was.
+// The solo game is hidden while this is open, and js/game.js ignores the
+// keys. A race starts a ranked round for this player, which ends their
+// solo round on the server (a loss, if it had a guess), so the race screen
+// asks before it begins, the way Give up does.
 
 import {
   CODE_LENGTH,
@@ -51,6 +74,10 @@ import {
 } from "./net.js";
 import {
   MAX_PLAYERS,
+  RACE_FRESH_MS,
+  addBoard,
+  applyProgress,
+  buildProgress,
   buildSnapshot,
   cleanGuestMessage,
   cleanName,
@@ -58,6 +85,7 @@ import {
   cleanSid,
   cleanSnapshot,
   createRace,
+  createRankedRace,
   endAll,
   giveUp,
   places,
@@ -65,11 +93,15 @@ import {
   raceOver,
   standings,
 } from "./racecore.js";
+import { api } from "./api.js";
+import { endedByRace, fromView, resumeSolo, soloAtStake, submitRound } from "./game.js";
+import { openLeaderboard } from "./leaderboard.js";
 import { qrToSvg } from "./qr.js";
 import { getSettings } from "./settings.js";
+import { recordLocal } from "./stats.js";
 import { hydrateIcons, store } from "./ui.js";
 import { isWord, loadWords, randomWord, triesFor, wordLengths, wordsReady } from "./words.js";
-import { DEFAULT_LENGTH } from "./rules.js";
+import { DEFAULT_LENGTH, tally } from "./rules.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -83,6 +115,9 @@ const NAME_KEY = "wordle.raceName";
 const RELAY_KEY = "wordle.relayCode";
 // sessionStorage: what this tab was doing, so a reload carries on with it.
 const ACTIVE_KEY = "wordle.raceActive";
+// sessionStorage: this tab's ranked round in the race on screen, so a reload
+// takes it back instead of asking for another.
+const ROUND_KEY = "wordle.raceRound";
 
 // Relay credentials are fetched ahead while a slow direct attempt runs.
 const PREFETCH_AFTER_MS = 5000;
@@ -95,6 +130,14 @@ const TICK_MS = 50;
 const PING_MS = 1000;
 // How long a guest waits for the host to answer a guess.
 const ANSWER_WAIT_MS = 3000;
+// How often a device repeats its progress while the host's board is behind it.
+const RESEND_MS = 1000;
+// A late joiner is let in a little inside the server's window, which started
+// before the host's own clock did.
+const LATE_JOIN_MS = RACE_FRESH_MS - 15000;
+
+// A round the server refuses to go on with.
+const GONE = new Set(["round_not_found", "round_over", "round_expired"]);
 
 // Tile flip timing, as in js/game.js.
 const FLIP_STEP_MS = 160;
@@ -132,6 +175,34 @@ const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").match
 
 let role = null; // "host", "guest" or null
 let snap = null; // the snapshot on screen, the same shape on both ends
+
+// This device's own ranked round in the race on screen. Only ranked races
+// have one: { raceId, status: "joining" | "ready" | "error", round, error,
+// recorded }. `round` is a round as js/game.js shows it, from the server.
+let mine = null;
+let resultFor = "";
+// A race this device has no round in and is not to start one in (it is over).
+let noRoundFor = "";
+let lastResend = 0;
+// Whether this race took the solo round, which then needs starting again.
+let tookSolo = false;
+
+const isLive = (r) => Boolean(r) && !r.solved && !r.lost;
+const ownRound = () => (snap?.ranked && mine?.raceId === snap.raceId ? mine.round : null);
+
+// The own seat as this device knows it. In a ranked race the letters, and
+// whether the board is over, are the round's, not the snapshot's: the
+// snapshot has only marks, and only what the host has heard so far.
+function me() {
+  const seat = snap.seats[snap.you];
+  if (!snap.ranked) return seat;
+  const r = ownRound();
+  if (!r) return { ...seat, rows: [], solved: false, over: false, gaveUp: false };
+  return { ...seat, rows: r.rows, solved: r.solved, over: !isLive(r), gaveUp: r.gave_up };
+}
+
+// Whether this device may guess now.
+const playable = () => Boolean(snap) && snap.phase === "game" && !me().over && (!snap.ranked || mine?.status === "ready");
 
 /* ---- shared ---- */
 
@@ -260,12 +331,18 @@ function closeRace() {
   $("raceView").hidden = true;
   document.querySelector("main.game").hidden = false;
   document.body.classList.remove("in-race");
+  // The race took the solo round; a new one is ready for coming back.
+  if (tookSolo) {
+    tookSolo = false;
+    resumeSolo();
+  }
 }
 
 function showChoose() {
   lastSig = "";
   showPanel("raceChoose");
   $("raceStale").hidden = true;
+  $("raceSoloWarn").hidden = !soloAtStake();
   say(navigator.onLine === false ? "Network races need a connection to pair." : "");
   if (!$("raceName").value) $("raceName").value = store.get(NAME_KEY) || getSettings().name || "";
 }
@@ -293,7 +370,8 @@ function render(s) {
   snap = s;
   if (!viewOpen()) return;
   // Snapshots come 20 times a second; most are the one before.
-  const sig = JSON.stringify([s.phase, s.r, s.you, s.length, s.tries, s.answer, s.seats, role]);
+  const own = mine && mine.raceId === s.raceId ? [mine.status, mine.error, mine.round?.rows.length, mine.round?.solved, mine.round?.lost, mine.round?.score] : null;
+  const sig = JSON.stringify([s.phase, s.r, s.you, s.length, s.tries, s.answer, s.ranked, s.raceId, s.seats, role, own]);
   if (sig === lastSig) return;
   lastSig = sig;
 
@@ -304,6 +382,19 @@ function render(s) {
   if (s.phase === "lobby") renderLobby(s);
   else if (s.phase === "over") renderOver(s);
   else renderPlay(s);
+  renderResult();
+}
+
+// The mode, said wherever the race is: ranked ones can go on the leaderboard
+// and unranked ones cannot.
+function paintMode(el, s) {
+  const unranked = s.ranked === false;
+  el.hidden = s.ranked === null;
+  el.textContent = unranked ? "Unranked" : "Ranked";
+  el.classList.toggle("practice", unranked);
+  el.title = unranked
+    ? "The host picked the word, so nothing in this race can go on the leaderboard."
+    : "Each player's round can go on the leaderboard.";
 }
 
 function renderLobby(s) {
@@ -317,6 +408,7 @@ function renderLobby(s) {
   );
   $("raceCount").textContent = `${s.seats.length} of ${MAX_PLAYERS} players`;
   $("raceGuestWord").textContent = `The word will have ${s.length} letters, with ${s.tries} tries.`;
+  $("raceSoloNote").hidden = !soloAtStake();
   if (document.activeElement !== $("raceLength")) $("raceLength").value = String(s.length);
   if (role === "host") {
     const ready = s.seats.filter((x) => x.connected).length >= 2 && wordsReady();
@@ -324,7 +416,9 @@ function renderLobby(s) {
     $("raceStartNote").textContent = !wordsReady()
       ? "Loading the word list."
       : ready
-        ? ""
+        ? H?.lastUnranked
+          ? "The last race was Unranked: the game server could not be reached. This one tries a ranked race again."
+          : ""
         : "Waiting for at least one more player.";
   }
 }
@@ -348,7 +442,7 @@ function buildBoard(s) {
 }
 
 function paintRow(s, r, animate) {
-  const row = s.seats[s.you].rows[r];
+  const row = me().rows[r];
   const el = rowEl(r);
   if (!el || !row?.guess) return;
   [...el.children].forEach((tile, i) => {
@@ -361,12 +455,12 @@ function paintRow(s, r, animate) {
 
 function paintTyping(popAt = -1) {
   if (!snap || snap.phase === "lobby") return;
-  const me = snap.seats[snap.you];
-  const r = me.rows.length;
+  const r = me().rows.length;
+  const canPlay = playable();
   for (let n = r; n < snap.tries; n++) {
     const el = rowEl(n);
     if (!el) continue;
-    const live = n === r && snap.phase === "game" && !me.over;
+    const live = n === r && canPlay;
     const letters = live ? typed : "";
     [...el.children].forEach((tile, i) => {
       const ch = letters[i] ?? "";
@@ -382,9 +476,9 @@ function paintTyping(popAt = -1) {
   }
 }
 
-function paintKeys(s) {
+function paintKeys() {
   const best = {};
-  for (const { guess, marks } of s.seats[s.you].rows) {
+  for (const { guess, marks } of me().rows) {
     if (!guess) continue;
     [...guess].forEach((ch, i) => {
       if (!best[ch] || MARK_ORDER[marks[i]] > MARK_ORDER[best[ch]]) best[ch] = marks[i];
@@ -425,7 +519,7 @@ function buildKeyboard() {
 }
 
 function shakeRow() {
-  const el = snap && rowEl(snap.seats[snap.you].rows.length);
+  const el = snap && rowEl(me().rows.length);
   if (!el) return;
   el.classList.remove("shake");
   void el.offsetWidth;
@@ -434,6 +528,7 @@ function shakeRow() {
 
 function feedback(text, tone = "") {
   const el = $("raceFeedback");
+  delete el.dataset.status;
   el.textContent = text;
   el.className = `feedback${tone ? ` ${tone}` : ""}`;
 }
@@ -451,53 +546,65 @@ const REJECT_TEXT = {
 
 function renderPlay(s) {
   showPanel("racePlay");
-  const me = s.seats[s.you];
+  const mineNow = me();
+  paintMode($("raceModeChip"), s);
 
   // A new race, or a different size: start the board afresh.
-  const key = `${s.r}:${s.length}:${s.tries}`;
+  const key = `${s.r}:${s.length}:${s.tries}:${s.raceId}`;
   // Also when the host has come back with a race of its own: one that is
   // behind what is drawn here is not the same race.
-  if (drawn.key !== key || me.rows.length < drawn.rows) {
+  if (drawn.key !== key || mineNow.rows.length < drawn.rows) {
     buildBoard(s);
     drawn = { r: s.r, key, rows: 0 };
     typed = "";
     pending = null;
     lockedUntil = 0;
     feedback("");
-    paintKeys(s);
+    paintKeys();
   }
 
   // One guess on from the last one shown: flip it, and hold the keys until
   // it has finished.
-  const grew = me.rows.length > drawn.rows;
+  const grew = mineNow.rows.length > drawn.rows;
   if (grew) {
-    const animate = me.rows.length === drawn.rows + 1 && !reducedMotion();
-    for (let r = drawn.rows; r < me.rows.length; r++) paintRow(s, r, animate && r === me.rows.length - 1);
-    drawn.rows = me.rows.length;
+    const animate = mineNow.rows.length === drawn.rows + 1 && !reducedMotion();
+    for (let r = drawn.rows; r < mineNow.rows.length; r++) paintRow(s, r, animate && r === mineNow.rows.length - 1);
+    drawn.rows = mineNow.rows.length;
     typed = "";
     pending = null;
     const wait = animate ? (s.length - 1) * FLIP_STEP_MS + FLIP_MS : 0;
     lockedUntil = Date.now() + wait;
     clearTimeout(keyTimer);
-    keyTimer = setTimeout(() => snap && snap.r === s.r && paintKeys(snap), wait);
-    const last = me.rows[me.rows.length - 1];
-    $("raceAnnounce").textContent = `Guess ${me.rows.length}: ${describeRow(last)}.`;
+    keyTimer = setTimeout(() => snap && snap.r === s.r && paintKeys(), wait);
+    const last = mineNow.rows[mineNow.rows.length - 1];
+    $("raceAnnounce").textContent = `Guess ${mineNow.rows.length}: ${describeRow(last)}.`;
   }
   paintTyping();
 
   $("raceMeta").textContent = `${s.length} letters, ${s.tries} tries`;
-  $("raceGiveUpBtn").disabled = me.over;
-  if (me.over) {
+  $("raceGiveUpBtn").disabled = mineNow.over || !playable();
+  // A finished ranked round has no more keys; its result is below.
+  $("raceKeyboard").hidden = s.ranked === true && mineNow.over;
+  $("raceRetryBtn").hidden = !(s.ranked && mine?.raceId === s.raceId && mine.status === "error");
+
+  if (s.ranked && !ownRound()) {
+    // The own round has not come from the server yet: joining, or failed.
+    const failed = mine?.raceId === s.raceId && mine.status === "error";
+    feedback(failed ? mine.error : "Joining the ranked race.", failed ? "error" : "");
+    $("raceFeedback").dataset.status = "join";
+  } else if (mineNow.over) {
     feedback(
-      me.solved
-        ? `Solved in ${me.rows.length}. Waiting for the others.`
-        : me.gaveUp
+      mineNow.solved
+        ? `Solved in ${mineNow.rows.length}. Waiting for the others.`
+        : mineNow.gaveUp
           ? "You gave up. Waiting for the others."
           : "Out of guesses. Waiting for the others."
     );
   } else if (grew) {
-    const left = s.tries - me.rows.length;
+    const left = s.tries - mineNow.rows.length;
     feedback(left === 1 ? "Last guess." : "");
+  } else if ($("raceFeedback").dataset.status === "join") {
+    feedback("");
   }
 
   buildOthers(s);
@@ -587,16 +694,85 @@ function renderOver(s) {
     })
   );
   const winner = sorted[0];
+  paintMode($("raceOverMode"), s);
   $("raceOverTitle").textContent = winner.solved ? `${winner.name} wins` : "Nobody solved it";
-  $("raceAnswer").textContent = s.answer ? `The word was ${s.answer.toUpperCase()}.` : "";
+  // Unranked: the host's. Ranked: this player's own, from the server, once
+  // their own round is over; the channel never carries it.
+  const word = s.ranked ? ownRound()?.answer : s.answer;
+  $("raceOverNote").textContent = s.ranked === false ? "This race was unranked: the host picked the word, so none of it went on the leaderboard." : "";
+  $("raceAnswer").textContent = word ? `The word was ${word.toUpperCase()}.` : "";
   if (role === "host") $("raceRematchBtn").disabled = s.seats.filter((x) => x.connected).length < 2 || !wordsReady();
+}
+
+/* ---- the own ranked round's result ---- */
+
+const resultEls = () => ({
+  btn: $("raceSubmitBtn"),
+  msg: $("raceSubmitMsg"),
+  form: $("raceSubmitForm"),
+  done: $("raceSubmitted"),
+  text: $("raceSubmittedText"),
+});
+
+// Like the solo game's: the score, why there is no leaderboard form if there
+// is none, and the form to add the round under a name.
+function renderResult() {
+  const r = ownRound();
+  const show = Boolean(r) && !isLive(r) && snap.phase !== "lobby";
+  $("raceResult").hidden = !show;
+  if (!show) {
+    resultFor = "";
+    return;
+  }
+  // In the play screen under the board, and in the results once it is over.
+  const home = snap.phase === "over" ? $("raceOver") : $("racePlay");
+  const before = snap.phase === "over" ? $("raceStandings") : $("raceKeyboard");
+  if ($("raceResult").parentElement !== home) home.insertBefore($("raceResult"), before);
+  if (resultFor === r.id) return;
+  resultFor = r.id;
+
+  const n = r.rows.length;
+  const answer = (r.answer ?? "").toUpperCase();
+  const flagged = r.solved && r.leaderboard_ok === false;
+  $("raceResultTitle").textContent = r.solved
+    ? `Solved in ${n} ${n === 1 ? "guess" : "guesses"}`
+    : answer
+      ? `It was ${answer}`
+      : "Round over";
+  $("raceResultScore").textContent = r.solved
+    ? flagged
+      ? `${r.score} points, but guesses came in faster than a person can play, so this round cannot go on the leaderboard.`
+      : `${r.score} points`
+    : answer
+      ? "No points this round."
+      : "You are offline, so the answer cannot be shown. No points this round.";
+
+  const prefs = getSettings();
+  const canSubmit = r.solved && !flagged;
+  $("raceSubmitForm").classList.toggle("hidden", !canSubmit);
+  $("raceSubmitted").classList.add("hidden");
+  $("raceSubmitMsg").textContent = "";
+  $("raceNameInput").value = prefs.name ?? "";
+  $("raceSubmitBtn").disabled = false;
+  if (canSubmit && prefs.auto_submit && prefs.name) submitRound(r.id, prefs.name, true, resultEls());
+}
+
+function onResultSubmit(event) {
+  event.preventDefault();
+  const r = ownRound();
+  const name = $("raceNameInput").value.trim();
+  if (!r || !r.solved) return;
+  if (!name) {
+    $("raceSubmitMsg").textContent = "Enter a name.";
+    $("raceNameInput").focus();
+    return;
+  }
+  submitRound(r.id, name, false, resultEls());
 }
 
 /* ---- playing: keys, on this device ---- */
 
-const meNow = () => snap?.seats[snap.you];
-const canType = () =>
-  Boolean(snap) && snap.phase === "game" && !meNow().over && Date.now() >= lockedUntil && !pending;
+const canType = () => playable() && Date.now() >= lockedUntil && !pending;
 
 function press(key) {
   if (!canType()) return;
@@ -643,12 +819,16 @@ function submit() {
   if (guess.length < snap.length) return reject(`This word has ${snap.length} letters.`);
   if (wordsReady() && !isWord(guess)) return reject(REJECT_TEXT.not_in_list);
 
+  if (snap.ranked) {
+    submitRanked(guess);
+    return;
+  }
   if (role === "host") {
     hostGuess(0, guess);
     return;
   }
   // A guest asks, and waits for a snapshot that has the guess in it.
-  pending = { r: snap.r, n: meNow().rows.length, at: Date.now() };
+  pending = { r: snap.r, n: me().rows.length, at: Date.now() };
   guest?.send({ type: "input", r: snap.r, guess });
   setTimeout(() => {
     if (pending && Date.now() - pending.at >= ANSWER_WAIT_MS) {
@@ -656,6 +836,192 @@ function submit() {
       feedback("The host did not answer. Try again.", "error");
     }
   }, ANSWER_WAIT_MS + 50);
+}
+
+/* ---- ranked: this device's own round, on the server ---- */
+
+// A guess in the own ranked round, through the same API as the solo game.
+async function submitRanked(guess) {
+  const m = mine;
+  pending = { r: snap.r, n: m.round.rows.length, at: Date.now() };
+  try {
+    const next = fromView(await api.guess(m.round.id, guess));
+    if (mine !== m) return;
+    m.round = { ...next, recorded: m.round.recorded };
+  } catch (err) {
+    if (mine !== m) return;
+    pending = null;
+    // The server's own word for a guess it refused: not in its list.
+    if (err.status === 400 && err.message && err.message !== err.code) return reject(err.message);
+    if (GONE.has(err.code)) return feedback("This round has ended on the server, so it cannot go on.", "error");
+    return feedback(
+      err.code === "offline"
+        ? "No connection, so nothing was sent. Try again once you are back online."
+        : err.code === "busy"
+          ? err.message
+          : "The game server did not answer. Try again in a moment.",
+      "error"
+    );
+  }
+  ownChanged();
+}
+
+// After the own round changed: remember it, tell the host, draw it.
+function ownChanged() {
+  const m = mine;
+  if (!m?.round) return;
+  if (!isLive(m.round) && !m.round.recorded) {
+    m.round.recorded = true;
+    recordLocal({ won: m.round.solved, guesses: m.round.rows.length });
+  }
+  sendProgress();
+  lastSig = "";
+  if (snap) render(snap);
+}
+
+// What this device reports of its own round: colour patterns and how it
+// stands, never a letter.
+function sendProgress() {
+  const r = ownRound();
+  if (!r || snap.phase !== "game") return;
+  lastResend = Date.now();
+  const message = buildProgress({
+    r: snap.r,
+    rows: r.rows,
+    solved: r.solved,
+    lost: r.lost,
+    gaveUp: r.gave_up,
+    points: r.solved ? r.score : tally(r.rows, r.tries),
+  });
+  if (role === "host") {
+    const clean = cleanGuestMessage(message);
+    if (clean && H?.race?.ranked && applyProgress(H.race, 0, clean, Date.now() - H.race.startedAt)) changed();
+  } else {
+    guest?.send(message);
+  }
+}
+
+// Called with every snapshot: repeats progress the host has not caught up
+// with (a reload, a drop, a late arrival), and ends a round the race has left
+// behind.
+function afterSnapshot(s) {
+  if (!s.ranked || !s.raceId) return;
+  if (mine?.raceId !== s.raceId) {
+    if (s.phase !== "lobby" && noRoundFor !== s.raceId) takeRound(s);
+    return;
+  }
+  const r = mine.status === "ready" ? mine.round : null;
+  if (!r) return;
+  if (s.phase === "game" && role === "guest" && Date.now() - lastResend >= RESEND_MS) {
+    const seat = s.seats[s.you];
+    if (seat.rows.length !== r.rows.length || (!isLive(r) && !seat.over)) sendProgress();
+  }
+  // The race is over (the host called time, or this device was gone): the
+  // round is given up, which also shows the word.
+  if (s.phase === "over" && isLive(r) && !mine.ending) endOwn();
+}
+
+async function endOwn() {
+  const m = mine;
+  m.ending = true;
+  try {
+    const next = fromView(await api.giveUp(m.round.id));
+    if (mine !== m) return;
+    m.round = { ...next, recorded: m.round.recorded };
+    ownChanged();
+  } catch {
+    // Offline or already over. The round ends on the server the next time it
+    // is touched, and counts as a loss there.
+    if (mine === m) m.ending = false;
+  }
+}
+
+function roundError(err) {
+  if (err.code === "race_full") return "That race is full: four players at most.";
+  if (err.code === "race_over") return "That race started too long ago to join.";
+  if (err.code === "no_race") return "That race does not exist any more.";
+  if (err.code === "offline") return "No connection, so this device could not join the ranked race.";
+  return "The game server did not answer, so this device could not join the ranked race.";
+}
+
+// A ranked round of this device's own in the race `raceId`, from the server:
+// the same one back after a reload, or a new one on the host's word, which is
+// not in the reply. There is no unranked way into a ranked race.
+async function joinRanked(raceId) {
+  const m = (mine = { raceId, status: "joining", error: "", round: null });
+  lastSig = "";
+  if (snap) render(snap);
+  try {
+    const joined = await api.joinRaceRound(raceId);
+    if (mine !== m) return;
+    m.round = fromView(joined);
+    m.status = "ready";
+    session.set(ROUND_KEY, JSON.stringify({ raceId, id: m.round.id }));
+    // The server ended the solo round to start this one.
+    endedByRace();
+    tookSolo = true;
+  } catch (err) {
+    if (mine !== m) return;
+    m.status = "error";
+    m.error = roundError(err);
+  }
+  lastSig = "";
+  if (snap) render(snap);
+  if (m.status === "ready") sendProgress();
+}
+
+// Back after a reload: this tab's round in the race, if it had one, else a
+// new one while the race is on.
+async function takeRound(s) {
+  mine = { raceId: s.raceId, status: "joining", error: "", round: null };
+  const m = mine;
+  let saved = null;
+  try {
+    saved = JSON.parse(session.get(ROUND_KEY) ?? "null");
+  } catch {
+    // Not kept: ask for a round instead.
+  }
+  if (saved?.raceId === s.raceId && typeof saved.id === "string") {
+    try {
+      const back = fromView(await api.state(saved.id));
+      if (mine !== m) return;
+      m.round = back;
+      m.status = "ready";
+      lastSig = "";
+      if (snap) render(snap);
+      sendProgress();
+      return;
+    } catch {
+      if (mine !== m) return;
+    }
+  }
+  // Only while the race is on: a new round after it is over would end
+  // whatever this player has going for nothing.
+  if (s.phase === "game") await joinRanked(s.raceId);
+  else if (mine === m) {
+    mine = null;
+    noRoundFor = s.raceId;
+  }
+}
+
+// Ends the own ranked round on the server, which shows the word.
+async function giveUpRanked() {
+  const m = mine;
+  try {
+    const next = fromView(await api.giveUp(m.round.id));
+    if (mine !== m) return;
+    m.round = { ...next, recorded: m.round.recorded };
+  } catch (err) {
+    if (mine !== m) return;
+    feedback(
+      err.code === "offline"
+        ? "No connection, so nothing was sent. Try again once you are back online."
+        : "The game server did not answer. Try again in a moment.",
+      "error"
+    );
+    return;
+  }
+  ownChanged();
 }
 
 function onReject(m) {
@@ -681,6 +1047,7 @@ function freshHost(name) {
     phase: "lobby", // "lobby", "game", "over"
     r: 0, // which race this is, counted from 1
     race: null, // js/racecore.js
+    starting: false, // a race is being opened
     length,
     epoch: 0, // bumped when the code is replaced
   };
@@ -714,7 +1081,11 @@ function sendAll() {
 function broadcast() {
   if (!H) return;
   sendAll();
-  if (role === "host") render(cleanSnapshot(snapshot(0)));
+  if (role === "host") {
+    const s = cleanSnapshot(snapshot(0));
+    render(s);
+    afterSnapshot(s);
+  }
 }
 
 const seatOf = (peer) => H.seats.findIndex((s, i) => i > 0 && s.peer === peer);
@@ -734,14 +1105,23 @@ function guestJoined(peer, metadata) {
     if (old) hostConn.drop(old);
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
     H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+  } else if (lateJoinOpen() && H.seats.length < MAX_PLAYERS) {
+    // A ranked race can still be joined, for a while: the newcomer takes a
+    // round of its own on the server and its board starts empty.
+    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+    addBoard(H.race);
   } else {
-    hostConn.send({ type: H.phase === "lobby" ? "full" : "started" }, peer);
+    hostConn.send({ type: H.phase === "lobby" || lateJoinOpen() ? "full" : "started" }, peer);
     const link = hostConn.links.get(peer);
     setTimeout(() => link && hostConn.drop(link), 300);
     return;
   }
   broadcast();
 }
+
+// A ranked race that is on can take a guest who arrives late, within the
+// window the server allows.
+const lateJoinOpen = () => H.phase === "game" && H.race?.ranked && Date.now() - H.race.startedAt <= LATE_JOIN_MS;
 
 function guestGone(peer) {
   const i = seatOf(peer);
@@ -762,6 +1142,11 @@ function hostMessage({ message, from }) {
     case "hello":
       if (m.v !== PROTOCOL_VERSION) hostConn.send({ type: "reload" }, from);
       else hostConn.send(snapshot(i), from);
+      break;
+    case "progress":
+      // What a ranked player's own round looks like to them. Checked, and
+      // clamped, by applyProgress; the finish time is taken here.
+      if (H.phase === "game" && H.race?.ranked && m.r === H.r && applyProgress(H.race, i, m, Date.now() - H.race.startedAt)) changed();
       break;
     case "input":
       if (H.phase === "game" && m.r === H.r) hostGuess(i, m.guess);
@@ -789,7 +1174,8 @@ function guestLeft(peer) {
 }
 
 function hostGuess(i, guess) {
-  if (H?.phase !== "game") return;
+  // Only an unranked race has a word here to check against.
+  if (H?.phase !== "game" || H.race?.ranked) return;
   const result = playGuess(H.race, i, guess, Date.now() - H.race.startedAt, isWord);
   if (!result.ok) {
     if (i === 0) reject(REJECT_TEXT[result.reason]);
@@ -800,7 +1186,7 @@ function hostGuess(i, guess) {
 }
 
 function hostGiveUp(i) {
-  if (H?.phase === "game" && giveUp(H.race, i, Date.now() - H.race.startedAt)) changed();
+  if (H?.phase === "game" && !H.race?.ranked && giveUp(H.race, i, Date.now() - H.race.startedAt)) changed();
 }
 
 // After any change to a board: maybe the race is over, and everyone hears.
@@ -818,17 +1204,63 @@ function checkEnd() {
 }
 
 async function hostStartRace() {
-  if (!H || (H.phase !== "lobby" && H.phase !== "over")) return;
+  if (!H || H.starting || (H.phase !== "lobby" && H.phase !== "over")) return;
   H.seats = H.seats.filter((s) => s.connected);
   if (H.seats.length < 2) return;
+  H.starting = true;
+  $("raceStartBtn").disabled = true;
+  $("raceRematchBtn").disabled = true;
   try {
-    await loadWords();
-  } catch {
-    say("The word list did not load, so a race cannot start. Reload to try again.", true);
+    await startRace();
+  } finally {
+    if (H) H.starting = false;
+    lastSig = "";
+    if (H) broadcast();
+  }
+}
+
+const lobbyOrOver = () => H && (H.phase === "lobby" || H.phase === "over");
+
+async function startRace() {
+  // For checking guesses before they are sent, and for an unranked race.
+  const listed = await loadWords().then(() => true, () => false);
+  if (!lobbyOrOver()) return;
+  const length = listed && !wordLengths().includes(H.length) ? DEFAULT_LENGTH : H.length;
+
+  // Ranked first: the server picks the word and opens the race.
+  let opened = null;
+  let why = null;
+  try {
+    opened = await api.newRaceRound(length);
+    if (!opened?.race_id) throw new Error("no race id");
+  } catch (err) {
+    why = err;
+  }
+  if (!lobbyOrOver()) return;
+  // Who is here may have changed while the server answered.
+  H.seats = H.seats.filter((s) => s.connected);
+  if (H.seats.length < 2) return;
+
+  if (opened) {
+    H.length = opened.length;
+    H.r += 1;
+    H.race = createRankedRace(H.seats.length, opened.length, opened.max_guesses, opened.race_id, Date.now());
+    H.lastUnranked = false;
+    mine = { raceId: opened.race_id, status: "ready", error: "", round: fromView(opened) };
+    session.set(ROUND_KEY, JSON.stringify({ raceId: opened.race_id, id: opened.round_id }));
+    // The server ended the solo round to start this one.
+    endedByRace();
+    tookSolo = true;
+    H.phase = "game";
+    say("");
     return;
   }
-  if (!H || (H.phase !== "lobby" && H.phase !== "over")) return;
-  const length = wordLengths().includes(H.length) ? H.length : DEFAULT_LENGTH;
+
+  // The fallback: the host's own word, played unranked.
+  if (!listed) {
+    say("The word list did not load, so an unranked race cannot start either. Reload to try again.", true);
+    return;
+  }
   const secret = randomWord(length);
   if (!secret) {
     say("The word list has no words of that length.", true);
@@ -837,8 +1269,13 @@ async function hostStartRace() {
   H.length = length;
   H.r += 1;
   H.race = createRace(secret, H.seats.length, triesFor(length), Date.now());
+  H.lastUnranked = true;
+  mine = null;
   H.phase = "game";
-  broadcast();
+  say(
+    `Could not open a ranked race (${why?.code === "offline" ? "no connection" : "the game server did not answer"}), so this race is unranked. Nothing in it can go on the leaderboard.`,
+    true
+  );
 }
 
 function hostTick() {
@@ -966,6 +1403,7 @@ function onSnapshot(s) {
   if (s.t < lastT) return;
   lastT = s.t;
   render(s);
+  afterSnapshot(s);
 }
 
 async function join(input, { forceRelay = false } = {}) {
@@ -1134,10 +1572,15 @@ function resetLocal() {
   pending = null;
   lockedUntil = 0;
   drawn = { r: -1, key: "", rows: 0 };
+  mine = null;
+  resultFor = "";
+  noRoundFor = "";
   clearTimeout(keyTimer);
   $("raceOthers").dataset.key = "";
+  $("raceResult").hidden = true;
   minis.clear();
   session.remove(ACTIVE_KEY);
+  session.remove(ROUND_KEY);
   wakeLock(false);
 }
 
@@ -1170,11 +1613,25 @@ function leave() {
 export function initRace() {
   $("netBtn").addEventListener("click", openRace);
   $("raceBackBtn").addEventListener("click", closeRace);
-  $("raceHostBtn").addEventListener("click", () => startHosting());
+  // A round of the solo game with a guess in it is given up, as a loss, when
+  // the race starts it own. So the first tap here only asks, the way Give up
+  // does, and the second goes ahead.
+  const hostSure = armed($("raceHostLabel"), "Host a race", "Tap again to give up your round and host");
+  const joinSure = armed($("raceJoinLabel"), "Join", "Tap again to give up your round");
+  $("raceHostBtn").addEventListener("click", () => {
+    if (soloAtStake() && !hostSure()) return;
+    startHosting();
+  });
   $("raceJoinForm").addEventListener("submit", (e) => {
     e.preventDefault();
+    if (soloAtStake() && !joinSure()) return;
     join($("raceJoinCode").value);
   });
+  $("raceRetryBtn").addEventListener("click", () => {
+    if (snap?.ranked && snap.raceId && mine?.status === "error") joinRanked(snap.raceId);
+  });
+  $("raceSubmitForm").addEventListener("submit", onResultSubmit);
+  $("raceBoardBtn").addEventListener("click", () => openLeaderboard());
   $("raceJoinCode").addEventListener("input", (e) => {
     const c = normaliseCode(e.target.value);
     if (c !== e.target.value) e.target.value = c;
@@ -1204,8 +1661,9 @@ export function initRace() {
 
   const giveUpArmed = armed($("raceGiveUpLabel"), "Give up", "Tap again");
   $("raceGiveUpBtn").addEventListener("click", () => {
-    if (!snap || snap.phase !== "game" || meNow().over || !giveUpArmed()) return;
-    if (role === "host") hostGiveUp(0);
+    if (!playable() || !giveUpArmed()) return;
+    if (snap.ranked) giveUpRanked();
+    else if (role === "host") hostGiveUp(0);
     else guest?.send({ type: "giveup", r: snap.r });
   });
   const endArmed = armed($("raceEndLabel"), "End race", "Tap again to end it for everyone");
@@ -1247,7 +1705,9 @@ export function initRace() {
   if (location.pathname === "/join" || fromLink) {
     history.replaceState(null, "", "/");
     openRace();
-    if (isValidCode(fromLink)) join(fromLink);
+    // Not straight away over a solo round with a guess in it: the first
+    // screen says so, and Join asks again.
+    if (isValidCode(fromLink) && !soloAtStake()) join(fromLink);
     return;
   }
 
@@ -1261,9 +1721,11 @@ export function initRace() {
     // Unreadable: start from the first screen.
   }
   if (active?.role === "host") {
+    tookSolo = true;
     openRace();
     startHosting();
   } else if (active?.role === "guest" && isValidCode(active.code)) {
+    tookSolo = true;
     openRace();
     join(active.code);
   }
