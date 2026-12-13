@@ -6,12 +6,16 @@
 //
 // What happens to each request:
 //
-//   navigation              the shell this worker owns, network if absent
-//   /api/                   not intercepted: ranked rounds need the network
+//   navigation              the shell this worker owns, network if absent;
+//                           /join is the game page too (a network race link)
+//   /api/                   not intercepted: ranked rounds need the network,
+//                           and so do the relay's credentials (/api/turn)
 //   same origin assets      cache first
 //   Google Fonts            cache first, in a cache that outlives versions
-//   other cross origin      not intercepted (analytics, ads)
-//   anything but GET        not intercepted
+//   other cross origin      not intercepted (analytics, ads, and PeerJS from
+//                           cdnjs, which pairing loads when somebody hosts or
+//                           joins and which is never cached)
+//   anything but GET        not intercepted (/api/turn is a POST)
 //
 // Rules that are easy to break here:
 //
@@ -29,12 +33,13 @@
 //    worker can fill its new cache from the HTTP cache's old files.
 //
 // 4. Nothing under /api/ is ever cached. A cached round, leaderboard or stats
-//    reply is a wrong answer, not a stale one.
+//    reply is a wrong answer, not a stale one, and /api/turn hands out relay
+//    credentials, which are a spending token that expires.
 //
 // 5. wordlist.json is precached. Without it there are no practice rounds,
 //    and practice rounds are what this site plays offline.
 
-const VERSION = "wordle-v6";
+const VERSION = "wordle-v7";
 
 const SHELL = `wordle-shell-${VERSION}`;
 
@@ -62,6 +67,10 @@ const PRECACHE = [
   "/js/game.js",
   "/js/icons.js",
   "/js/leaderboard.js",
+  "/js/net.js",
+  "/js/qr.js",
+  "/js/race.js",
+  "/js/racecore.js",
   "/js/rules.js",
   "/js/settings.js",
   "/js/stats.js",
@@ -182,7 +191,9 @@ self.addEventListener("fetch", (event) => {
 async function navigation(request, url) {
   const shell = await caches.open(SHELL);
 
-  const own = await shell.match(url.pathname);
+  // A join link, /join?id=CODE, is the game page, which reads the code.
+  const page = url.pathname === "/join" ? "/" : url.pathname;
+  const own = await shell.match(page);
   if (own) return own;
 
   try {

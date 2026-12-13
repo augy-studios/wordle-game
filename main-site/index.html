@@ -77,6 +77,9 @@
                 <h1 class="brand-name">Wordle</h1>
             </div>
             <div class="topbar-actions">
+                <button id="netBtn" class="icon-btn" type="button" aria-label="Race over the network">
+                    <span data-icon="people"></span>
+                </button>
                 <button id="helpBtn" class="icon-btn" type="button" aria-haspopup="dialog" aria-label="How to play">
                     <span data-icon="help"></span>
                 </button>
@@ -170,6 +173,98 @@
             </section>
         </main>
 
+        <!-- A race over the network: two to four devices, the same word, one board each. js/race.js drives it.
+             The solo game above is left as it was, and comes back when this closes. -->
+        <main class="race" id="raceView" hidden aria-labelledby="raceHeading">
+            <h2 id="raceHeading" class="visually-hidden">Race over the network</h2>
+
+            <section class="race-panel glass" id="raceChoose">
+                <h3 class="race-title">Race over the network</h3>
+                <p class="mode-note">
+                    Two to four devices race to solve the same word, each on its own board, and you see how the
+                    others are getting on as coloured tiles. Races are not ranked. Your round in progress is kept and
+                    comes back afterwards.
+                </p>
+                <label for="raceName" class="modal-section-label">Your name in the race</label>
+                <input id="raceName" class="field" type="text" placeholder="Your name" maxlength="20"
+                    autocomplete="nickname" spellcheck="false" enterkeyhint="done">
+                <button class="btn btn-primary" type="button" id="raceHostBtn">
+                    <span data-icon="people"></span>Host a race
+                </button>
+                <form class="race-join" id="raceJoinForm" autocomplete="off" novalidate>
+                    <label for="raceJoinCode" class="modal-section-label">Or join with a code</label>
+                    <div class="name-row">
+                        <input id="raceJoinCode" class="field code-field" type="text" placeholder="Code" maxlength="9"
+                            autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="go">
+                        <button class="btn btn-primary" type="submit">Join</button>
+                    </div>
+                </form>
+                <button class="btn btn-quiet" type="button" id="raceBackBtn">Back to my round</button>
+            </section>
+
+            <section class="race-panel glass" id="raceLobby" hidden>
+                <h3 class="race-title">Race lobby</h3>
+                <div class="race-invite host-only">
+                    <p class="code-big" id="raceCode"></p>
+                    <div class="qr" id="raceQr"></div>
+                    <p class="race-link"><a id="raceLink" target="_blank" rel="noopener"></a></p>
+                    <div class="race-row">
+                        <button class="btn btn-quiet pill" type="button" id="raceCopyBtn"><span data-icon="copy"></span><span id="raceCopyLabel">Copy link</span></button>
+                        <button class="btn btn-quiet pill" type="button" id="raceNewCodeBtn"><span data-icon="refresh"></span>New code</button>
+                    </div>
+                    <label class="length-pick host-only">
+                        <span class="visually-hidden">Word length</span>
+                        <select id="raceLength" class="field select"></select>
+                    </label>
+                </div>
+                <p class="modal-section-label" id="raceCount"></p>
+                <ol class="race-players" id="raceLobbyPlayers"></ol>
+                <p class="mode-note guest-only" id="raceGuestWord"></p>
+                <p class="mode-note guest-only">Waiting for the host to start the race.</p>
+                <div class="race-row">
+                    <button class="btn btn-primary host-only" type="button" id="raceStartBtn">Start race</button>
+                    <button class="btn btn-quiet" type="button" data-race-leave><span class="race-btn-label">Leave</span></button>
+                </div>
+                <p class="mode-note host-only" id="raceStartNote"></p>
+            </section>
+
+            <section class="race-play" id="racePlay" hidden>
+                <div class="round-meta">
+                    <span id="raceMeta" class="chip"></span>
+                    <button class="btn btn-quiet pill race-stop" type="button" id="raceGiveUpBtn" aria-label="Give up this board">
+                        <span data-icon="flag"></span><span class="race-btn-label" id="raceGiveUpLabel">Give up</span>
+                    </button>
+                    <button class="btn btn-quiet pill race-stop host-only" type="button" id="raceEndBtn" aria-label="End the race for everyone">
+                        <span data-icon="stop"></span><span class="race-btn-label" id="raceEndLabel">End race</span>
+                    </button>
+                </div>
+                <div id="raceBoard" class="guesses" role="group" aria-label="Your guesses"></div>
+                <p id="raceFeedback" class="feedback" role="status" aria-live="polite"></p>
+                <p id="raceAnnounce" class="visually-hidden" role="status" aria-live="polite"></p>
+                <div id="raceKeyboard" class="keyboard" role="group" aria-label="Keyboard"></div>
+                <ul class="race-others" id="raceOthers" aria-label="The other players"></ul>
+                <p class="play-hint">
+                    The host checks every guess, so a guess shows once it has been confirmed. You see the others'
+                    colours, never their letters, until the race is over.
+                </p>
+            </section>
+
+            <section class="race-panel glass" id="raceOver" hidden>
+                <h3 class="race-title" id="raceOverTitle"></h3>
+                <p class="race-answer" id="raceAnswer"></p>
+                <ol class="race-standings" id="raceStandings"></ol>
+                <div class="race-row">
+                    <button class="btn btn-primary host-only" type="button" id="raceRematchBtn">Play again</button>
+                    <button class="btn btn-quiet host-only" type="button" id="raceLobbyBtn">Back to the lobby</button>
+                    <button class="btn btn-quiet" type="button" data-race-leave><span class="race-btn-label">Leave</span></button>
+                </div>
+                <p class="mode-note guest-only">The host can start another race with a new word.</p>
+            </section>
+
+            <p class="race-status" id="raceStatus" role="status" aria-live="polite"></p>
+            <p class="race-status error" id="raceStale" role="status" hidden>No word from the host for a moment. The connection may have dropped.</p>
+        </main>
+
         <footer class="foot">
             Made with <span class="footer-heart" data-icon="heartFilled" aria-label="love" role="img"></span> by Augy
         </footer>
@@ -207,6 +302,9 @@
                 possible words keeps six tries, so nobody can simply try them all. Hard mode, in Settings, makes every
                 green letter stay put and every gold letter get used again.</p>
             <p class="help-text">Giving up, or leaving a ranked round once you have guessed, counts as a loss.</p>
+            <p class="modal-section-label">Races</p>
+            <p class="help-text">The people button starts a race over the network: two to four devices solve the same
+                word at once, and you see the others' colours as they go. Races are not ranked.</p>
         </div>
     </div>
 

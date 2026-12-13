@@ -5,8 +5,9 @@ import { initGame } from "./game.js";
 import { initLeaderboard } from "./leaderboard.js";
 import { initSettings } from "./settings.js";
 import { initStats } from "./stats.js";
+import { initRace } from "./race.js";
 
-/* Theme modal, per uwuapps-theme.md section 6. */
+/* Theme modal, per docs/uwuapps-theme.md section 6. */
 
 function buildThemeModal() {
   const grid = document.getElementById("swatchGrid");
@@ -96,6 +97,7 @@ function boot() {
   initSettings();
   initStats();
   initGame();
+  initRace();
   initUpdateBar();
 }
 

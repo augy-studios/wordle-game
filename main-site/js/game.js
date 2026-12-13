@@ -325,6 +325,8 @@ function press(key) {
 
 function onKeyDown(e) {
   if (e.metaKey || e.ctrlKey || e.altKey || isModalOpen()) return;
+  // A network race has the keys while it is on screen (js/race.js).
+  if (document.body.classList.contains("in-race")) return;
   if ($("play").classList.contains("hidden") || !isLive(round)) return;
 
   const target = e.target;

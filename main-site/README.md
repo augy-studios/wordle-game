@@ -11,7 +11,7 @@ functions.
 | `sw.js` | Service worker: the offline shell, and the update bar's waiting worker. |
 | `manifest.json` | PWA manifest. |
 | `wordlist.json` | Every word, grouped by length. Answers and valid guesses for both round types. |
-| `api/` | The game API, the only place ranked rounds are judged. |
+| `api/` | The game API, the only place ranked rounds are judged, and `api/turn.js`, the relay credentials for network races. |
 | `css/` | `theme.css` is the uwuapps theme system verbatim; `style.css` is this app, using theme tokens only. |
 | `js/` | ES modules, with `app.js` as the entry point. Every file here must be in `PRECACHE` in `sw.js`. |
 | `images/` | Manifest screenshots. |
@@ -25,8 +25,8 @@ round straight away; mid-round, it applies from the next one. Hard mode shows
 as a second chip.
 
 A finished ranked round that was solved can go on the leaderboard under a
-name. The top bar opens How to play, Stats, the Leaderboard, Settings and
-Theme.
+name. The top bar opens a network race, How to play, Stats, the Leaderboard,
+Settings and Theme.
 
 | Module | What it does |
 | --- | --- |
@@ -35,17 +35,27 @@ Theme.
 | `rules.js` | Marking a guess, hard mode, scoring, reading the word list. Shared with `api/`. |
 | `words.js` | Loads `wordlist.json` for practice rounds and checking guesses before they are sent. |
 | `api.js` | Calls to `/api/`, and this browser's random `client_key`. |
+| `net.js` | Pairing over PeerJS, from `docs/STUN-p2p-spec.md`, with the TURN fallback of `docs/CFTURN-p2p-spec.md`. |
+| `race.js` | Network races on top of `net.js`: the lobby, hosting, joining, the messages, and the race screen. |
+| `racecore.js` | The host's side of a race with no page attached: every board, the standings, the snapshot, and the checks every message from another device goes through. Tested by `scripts/test-race.mjs`. |
+| `qr.js` | QR encoder for the join link, from uwuPromptr, so it works offline. |
 | `stats.js` | The stats window: this device's record and the ranked one from the database. |
 | `leaderboard.js` | The leaderboard window, both boards. |
 | `settings.js` | The settings window and the settings themselves. |
-| `theme.js` | The theme system with time-based mode, from `uwuapps-theme.md`, `APP_KEY` "wordle". |
+| `theme.js` | The theme system with time-based mode, from `docs/uwuapps-theme.md`, `APP_KEY` "wordle". |
 | `icons.js` | Inline SVG icons. No emoji and no icon font. |
 | `ui.js` | Icon hydration, modals, HTML escaping, local storage that never throws. |
-| `update-bar.js` | Service worker registration and the update bar. |
+| `update-bar.js` | Service worker registration and the update bar, as in `docs/update-bar-spec.md`. |
 
 ## Settings
 
-Kept in this browser's local storage, under `wordle.settings`.
+Kept in this browser's local storage, under `wordle.settings`. The other keys
+all start `wordle.` too: the theme, the round in progress, the stats, a random
+client key that ties this browser to its own ranked rounds, and, for races, a
+random id that keeps a seat across a reload (`wordle.raceId`), the last code
+joined (`wordle.lastCode`), the code hosted (`wordle.hostCode`) and the name
+used in a race (`wordle.raceName`). In session storage, per tab:
+`wordle.relayCode` and `wordle.raceActive`.
 
 | Setting | Default | What it does |
 | --- | --- | --- |
@@ -67,6 +77,102 @@ Two records in the stats window:
 Both show played, win rate, current and best streak, and how many guesses
 each win took.
 
+## Network races
+
+Two to four devices, one host and up to three guests, race to solve **the
+same word** at once, each on their own board. The people button in the top bar
+opens the panel: Host a race, or Join with a code. A join link is
+`/join?id=CODE` (`vercel.json` rewrites `/join` to the page, and `sw.js` serves
+it the cached page), which opens the panel with the code filled in and joins
+at once; so does `/?id=CODE`. The solo round in progress is not touched: it is
+saved after every guess as always, the race takes over the screen, and leaving
+it brings the round back as it was. Races are **unranked**: no leaderboard
+submission, no ranked stats, nothing in this device's stats, and no API beyond
+`/api/turn`.
+
+**The race.** The host shows the code in large type, the link and a centred QR
+code with its white quiet zone, a word length picker (from the lengths the
+word list has) and the players who have joined; Start needs at least two.
+Everyone then types guesses on their own board and keyboard, and sees each
+other player as a small board of coloured tiles with no letters, and how many
+guesses they have made. A board ends when it is solved, runs out of tries (one
+more than the word has letters, never fewer than six, as in a normal round) or
+gives up (twice, so a slip does not end it). When every board has ended the
+standings show: solved boards first, by fewer guesses and then who finished
+first, then the rest by the points their guesses found (`tally` in
+`js/rules.js`). Solved boards also show their score from `scoreRound`, as a
+practice round would. The word is shown, and the host can **Play again** with a
+new word, or go back to the lobby for more players; the host can also end the
+race for everyone, twice. A guest that reloads or drops mid race comes back to
+its own board with the same code and the same seat (a host that reloads returns
+to its lobby on the same code, but its race is lost); a guest silent for 6
+seconds is dropped, and a board whose player has gone does not hold the race up.
+A race that has started cannot be joined by somebody new.
+
+**The host runs every board**, strictly as `docs/STUN-p2p-spec.md` describes.
+A guest sends `input` (the word it wants to guess); the host checks it (the
+race has started, the board is live, the word has the right length and is in
+the word list, or is the answer) and marks it with `js/rules.js`, the same
+rules practice rounds use, and sends each guest a full snapshot on every
+change and 20 times a second. A guest shows a guess only once a snapshot has
+it, flipping the tiles when it is exactly one on, and a refused guess comes
+back as `reject` with the reason. Snapshots carry the host's time, and a
+guest that hears nothing for 2 seconds says the link looks stale. Guests
+`ping` once a second, and the host drops one it has not heard from. Every
+message is checked against an allowlist of types and clamped before it is
+believed (`js/racecore.js`), unknown types are ignored, and names are only ever
+drawn as text. `hello` carries the protocol version; a host on a different one
+answers `reload`. A fifth player gets `full`, and one arriving after the start
+gets `started`.
+
+**The word stays on the host.** The host picks it with `randomWord` from the
+same answer pool as offline practice (so names and the `NEVER_ANSWERS` slurs are
+never answers). While the race is on, a snapshot holds a player's own letters
+and marks, and every other player's marks only; the word and everyone's letters
+are only sent once the race is over, so a guest cannot read them out of the
+traffic. **During the race the host's own device has the word**, so a host that
+looks in the console can see it. That is fine for a game between friends, and
+is why races are unranked.
+
+**Leaving.** A guest leaving on purpose sends `bye` and frees its seat. With
+nobody left in the lobby the code is retired for a fresh one, so a code shown
+to a room for one race does not keep working into the next. A channel that
+closes without `bye` leaves the seat to come back to. The host leaving sends
+`closed` so its guests stop trying. Opening a second host tab on the same code
+gets a fresh code, once.
+
+**Pairing** is per `docs/STUN-p2p-spec.md` and `docs/CFTURN-p2p-spec.md`.
+PeerJS 1.5.4 loads from cdnjs only when somebody hosts or joins, and is never
+cached by the service worker. Codes are six characters, and the screen is kept
+awake while hosting or joined (wake lock). Every `new Peer` passes an explicit
+ICE list through `peerOptions()`, so PeerJS's own public relay is never used.
+
+**Direct first, relay second.** A guest first tries for 15 seconds with STUN
+only, which works on the same wifi or a hotspot. If that cannot reach the
+host (`unreachable`, and only that), it fetches TURN credentials from
+`/api/turn` and tries once more, for 20 seconds, with Cloudflare's relay added
+to the same STUN list. The screen says "Trying another route." meanwhile, and
+never shows the failure in between. After 5 seconds of a slow direct attempt
+the credentials are fetched ahead. A code that needed the relay is remembered
+for the tab (`sessionStorage`), so a reconnect after the phone was locked goes
+straight to it. If the credentials cannot be had (403, 429, 503, offline), the
+guest shows the same "Could not reach the other device" message as without the
+relay. A wrong code, a broker error or a dropped link never touches the relay.
+The host is unchanged and stays STUN only; a relayed guest shows "Connected via
+relay." once connected.
+
+The relay carries DTLS encrypted packets: Cloudflare sees both IP addresses
+and how much passes, never the guesses. Credentials live only in memory, never
+in storage. No TURN URL is in the site's files; `scripts/check-turn.mjs`
+fails if one appears. A snapshot of a race of four is about 1 KB, so 20 a
+second is roughly 20 KB/s to each guest, in line with the relay budget in the
+root README.
+
+To test the relay on purpose, open the console on the guest and run
+`(await import("/js/race.js")).join("CODE", { forceRelay: true })`, then
+check the selected pair in `chrome://webrtc-internals` or `about:webrtc`: it
+should have a `relay` candidate.
+
 ## API
 
 All take and return JSON. Round endpoints need `client_key`, a random id the
@@ -83,6 +189,7 @@ started it, and the answer is only in a reply once the round is over.
 | `POST /api/leaderboard/name` | `name` | `name`, cleaned, or a `400` saying why not |
 | `GET /api/leaderboard` | `?board=best` (default) or `?board=total` | `board, entries`, cached 30 s |
 | `POST /api/stats` | `client_key` | `played, wins, current_streak, best_streak, distribution` |
+| `POST /api/turn` | `{}` | `iceServers, ttl`: Cloudflare TURN credentials for 4 hours, for network races |
 
 The round view:
 
@@ -111,6 +218,14 @@ Supabase not configured.
 Once a round is over the view also has `answer`, and `leaderboard_ok`: false
 on a solved round means the anti-cheat flagged it.
 
+`/api/turn` answers only pages on this same site, plus any origin listed in
+`TURN_ALLOWED_ORIGINS`, and `403` to anything else. It answers `503` when
+switched off or not configured, and `502` when Cloudflare fails. It does not
+need Supabase. Its rate limit, 30 an address per minute, is a Vercel Firewall
+rule, set in the dashboard rather than in code: see the root README. The origin
+check stops other websites, not scripts; the rate limit and the emergency stop
+in the root README are the cost guard.
+
 ## Anti-cheat
 
 Kept simple, and all on the server:
@@ -128,7 +243,8 @@ Kept simple, and all on the server:
 - Submitting needs the `client_key` that played the round. Another browser's
   round reads as `404`.
 
-There is no rate limiting.
+There is no rate limiting on the game endpoints. (`/api/turn` has one, a Vercel
+Firewall rule: see above.)
 
 | Scoring | |
 | --- | --- |
@@ -164,15 +280,16 @@ Vercel does not route files under `_lib/`.
 
 The page, its modules, the word list, the icons and the Jua font are
 precached, so the site loads and plays with no connection. Offline, a new
-round is a practice round. A ranked round left open when the connection went
+round is a practice round, and the race panel says pairing needs a connection. A ranked round left open when the connection went
 can wait until you are back, or be swapped for practice, which counts it as a
-loss if it had a guess in it. Nothing under `/api/` is ever cached.
+loss if it had a guess in it. Nothing under `/api/` is ever cached, `/api/turn`
+included, and the service worker does not touch anything but GET.
 
 ## Updates
 
 A new service worker installs and waits. The update bar at the top of the
 page offers Reload or Not now, and nothing reloads until the reader asks. See
-`update-bar-spec.md` at the repo root.
+`docs/update-bar-spec.md`.
 
 Bump `VERSION` in `sw.js` on every change to anything in this directory.
 
@@ -185,3 +302,7 @@ deployments, since anything in this directory would otherwise be served.
 | --- | --- |
 | `SUPABASE_URL` | The shared uwuapps project. |
 | `SUPABASE_SERVICE_KEY` | Service role key. Server side only, never sent to a browser. |
+| `CF_TURN_KEY_ID` | Cloudflare TURN key ID. Without it, network races stay STUN only. |
+| `CF_TURN_API_TOKEN` | That key's API token. Server side only, never sent to a browser. |
+| `TURN_ALLOWED_ORIGINS` | Optional. Extra origins allowed to use `/api/turn`, comma separated. |
+| `TURN_DISABLED` | Optional. Any value switches the relay off, after a redeploy. |
