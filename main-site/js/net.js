@@ -12,10 +12,13 @@
 // the service worker. Everything else in the app works without it.
 
 const PEERJS_URL = "https://cdnjs.cloudflare.com/ajax/libs/peerjs/1.5.4/peerjs.min.js";
+import { getPlayerId, validPlayerId } from "./player-id.js";
+
 const PEER_PREFIX = "wordle-";
 const CODE_ALPHABET = "BCDFGHJKLMNPQRSTVWXYZ23456789";
 export const CODE_LENGTH = 6;
-export const PROTOCOL_VERSION = 1;
+export const PROTOCOL_VERSION = 2;
+const HELLO_WAIT_MS = 10000;
 const CONNECT_TIMEOUT_MS = 15000;
 
 // Always passed explicitly: PeerJS's default config includes its own public
@@ -191,6 +194,7 @@ class Connection extends EventTarget {
     });
     link.on("data", (message) => {
       if (!message || typeof message !== "object" || typeof message.type !== "string") return;
+      if (this.vet && !this.vet(link, message)) return;
       this.dispatchEvent(new CustomEvent("message", { detail: { message, from: link.peer } }));
     });
     link.on("close", finish);
@@ -228,6 +232,14 @@ export class Host extends Connection {
     super();
     this.maxGuests = maxGuests;
     this.links = new Map(); // guest peer id -> open link
+    this.pending = new Set(); // open links that have not said hello yet: no seat, not in any list
+    this.pids = new Map(); // seated guest peer id -> hidden player id (host only, never relayed)
+    this.screen = null; // (peer, pid, metadata) => true when that guest was removed by the host
+  }
+
+  // The hidden player id a seated guest sent in its hello, or "".
+  playerIdOf(peer) {
+    return this.pids.get(peer) ?? "";
   }
 
   async start(code) {
@@ -240,25 +252,8 @@ export class Host extends Connection {
 
     this.peer.on("open", () => this.refreshStatus());
     this.peer.on("connection", (link) => {
-      if (this.maxGuests === 1) {
-        // The newcomer replaces the incumbent.
-        for (const old of [...this.links.values()]) this.drop(old);
-      } else {
-        // A guest that comes back, with the stable id it passes in its
-        // metadata, takes over its own seat: the old link may not have
-        // noticed it is gone yet.
-        const sid = link.metadata?.sid;
-        if (typeof sid === "string" && sid) {
-          for (const old of [...this.links.values()]) if (old.metadata?.sid === sid) this.drop(old);
-        }
-        if (this.links.size >= this.maxGuests) {
-          link.on("open", () => {
-            link.send({ type: "full" });
-            link.close({ flush: true });
-          });
-          return;
-        }
-      }
+      // Seated only once its hello shows it is not banned under a new peer
+      // id; see vet().
       this.bindLink(link);
     });
     this.peer.on("error", (error) => {
@@ -273,15 +268,65 @@ export class Host extends Connection {
   }
 
   onLinkOpen(link) {
+    this.pending.add(link);
+    // A link that never says hello is not kept.
+    setTimeout(() => {
+      if (this.pending.delete(link)) link.close();
+    }, HELLO_WAIT_MS);
+  }
+
+  // Runs on every message. The first one from a new link must be a hello; it
+  // is checked against the host's ban list (peer id, stable id and hidden
+  // player id) before the link takes a seat, replaces anybody or shows up in
+  // a list.
+  vet(link, message) {
+    if (this.links.get(link.peer) === link) return true;
+    if (!this.pending.has(link)) return false;
+    if (message.type !== "hello") return false;
+    this.pending.delete(link);
+    const pid = validPlayerId(message.pid);
+    if (this.screen?.(link.peer, pid ?? "", link.metadata)) {
+      this.refuse(link, "kicked");
+      return false;
+    }
+    if (this.maxGuests === 1) {
+      // The newcomer replaces the incumbent.
+      for (const old of [...this.links.values()]) this.drop(old);
+    } else {
+      // A guest that comes back, with the stable id it passes in its
+      // metadata, takes over its own seat: the old link may not have
+      // noticed it is gone yet.
+      const sid = link.metadata?.sid;
+      if (typeof sid === "string" && sid) {
+        for (const old of [...this.links.values()]) if (old.metadata?.sid === sid) this.drop(old);
+      }
+      if (this.links.size >= this.maxGuests) {
+        this.refuse(link, "full");
+        return false;
+      }
+    }
     this.links.set(link.peer, link);
+    if (pid) this.pids.set(link.peer, pid);
     this.dispatchEvent(new CustomEvent("join", { detail: { id: link.peer, metadata: link.metadata } }));
     this.refreshStatus();
+    return true;
+  }
+
+  refuse(link, type) {
+    try {
+      link.send({ type });
+    } catch {
+      // Already closing.
+    }
+    link.close({ flush: true });
   }
 
   onLinkClosed(link) {
+    this.pending.delete(link);
     // Links this end dropped, and links that never opened, are not in the map.
     if (this.links.get(link.peer) !== link) return;
     this.links.delete(link.peer);
+    this.pids.delete(link.peer);
     this.dispatchEvent(new CustomEvent("leave", { detail: { id: link.peer } }));
     this.refreshStatus();
   }
@@ -294,6 +339,7 @@ export class Host extends Connection {
   // Removed before closing: close() emits "close" synchronously.
   drop(link) {
     this.links.delete(link.peer);
+    this.pids.delete(link.peer);
     link.close();
   }
 
@@ -315,6 +361,10 @@ export class Host extends Connection {
   }
 
   close() {
+    for (const link of [...this.pending]) {
+      this.pending.delete(link);
+      link.close();
+    }
     for (const link of [...this.links.values()]) this.drop(link);
     this.destroyPeer();
     this.setStatus("idle");
@@ -362,7 +412,7 @@ export class Guest extends Connection {
     if (link !== this.link) return;
     clearTimeout(this.timer);
     this.setStatus("connected");
-    this.send({ type: "hello", v: PROTOCOL_VERSION });
+    this.send({ type: "hello", v: PROTOCOL_VERSION, pid: getPlayerId() });
   }
 
   onLinkClosed(link, everOpened) {

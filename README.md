@@ -202,6 +202,7 @@ race screen), in the lobby and during play.
   anything sent to you (the host still relays for others).
 - The host can remove a guest ("Remove" next to their name, with a confirm):
   they are told, their seat is freed, and they cannot rejoin that session.
+- Kicks also use a hidden random per-browser id (`js/player-id.js`), so a reload does not get round them. The id is not the leaderboard key and never leaves the game connection: it goes only to the host in the guest's hello.
 
 ## First setup
 

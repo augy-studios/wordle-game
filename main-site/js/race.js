@@ -85,6 +85,9 @@ import {
   buildProgress,
   buildSnapshot,
   banGuest,
+  saveBannedPids,
+  restoreBannedPids,
+  clearBannedPids,
   cleanChatRelay,
   cleanGuestMessage,
   cleanName,
@@ -1161,16 +1164,17 @@ function guestJoined(peer, metadata) {
     // noticed as dead goes.
     const old = H.seats[i].peer && H.seats[i].peer !== peer ? hostConn.links.get(H.seats[i].peer) : null;
     H.seats[i].peer = peer;
+    H.seats[i].hid = hostConn.playerIdOf(peer) || H.seats[i].hid;
     H.seats[i].connected = true;
     H.seats[i].heard = Date.now();
     if (name) H.seats[i].name = name;
     if (old) hostConn.drop(old);
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
-    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++ });
+    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++, hid: hostConn.playerIdOf(peer) });
   } else if (lateJoinOpen() && H.seats.length < MAX_PLAYERS) {
     // A ranked race can still be joined, for a while: the newcomer takes a
     // round of its own on the server and its board starts empty.
-    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++ });
+    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++, hid: hostConn.playerIdOf(peer) });
     addBoard(H.race);
   } else {
     hostConn.send({ type: H.phase === "lobby" || lateJoinOpen() ? "full" : "started" }, peer);
@@ -1276,7 +1280,8 @@ function kickGuest(pid) {
   const j = H.seats.findIndex((s, k) => k > 0 && s.pid === pid);
   if (j < 0) return;
   const peer = seat.peer;
-  banGuest(H.chat, peer, seat.sid);
+  banGuest(H.chat, peer, seat.sid, seat.hid);
+  saveBannedPids(session, H.code, H.chat);
   if (peer) {
     hostConn.send({ type: "kicked" }, peer);
     guestGone(peer);
@@ -1494,6 +1499,12 @@ async function connectHost() {
 
   const mine = new Host({ maxGuests: MAX_PLAYERS - 1 });
   hostConn = mine;
+  // Refused at hello, before a seat: by peer id, stable id or hidden player id.
+  mine.screen = (peer, pid, metadata) => Boolean(H) && isBanned(H.chat, peer, cleanSid(metadata?.sid), pid);
+  // The same code reopened after a reload keeps its bans; any other code starts clean.
+  restoreBannedPids(session, H.code, H.chat);
+  if (H.chat.banPids.size) saveBannedPids(session, H.code, H.chat);
+  else clearBannedPids(session);
   mine.addEventListener("status", ({ detail }) => {
     if (hostConn !== mine) return;
     if (detail.taken && H?.online) {
@@ -1886,6 +1897,7 @@ function leave() {
     hostTimers = [];
     hostConn = null;
     setTimeout(() => conn?.close(), 300);
+    clearBannedPids(session);
     H = null;
   } else if (role === "guest") {
     attemptId++;

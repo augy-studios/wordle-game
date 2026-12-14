@@ -26,6 +26,7 @@
 // letter arrive once the race is over. Nothing goes on the leaderboard.
 
 import { cleanChat, makeRateLimit } from "./chat-core.js";
+import { validPlayerId } from "./player-id.js";
 import { MAX_LENGTH, bestScore, evaluate, normaliseWord, scoreRound, tally } from "./rules.js";
 
 export const MAX_PLAYERS = 4;
@@ -133,7 +134,7 @@ export function parseOnlineMatch(raw, now, isCode) {
 
 // The host's chat state: one rate limit per player id, and who was removed.
 export function createChatHub() {
-  return { limit: makeRateLimit(), banPeers: new Set(), banSids: new Set() };
+  return { limit: makeRateLimit(), banPeers: new Set(), banSids: new Set(), banPids: new Set() };
 }
 
 // A message from player `id` (the host's own id included): { text } to relay
@@ -145,13 +146,47 @@ export function relayChat(hub, id, raw) {
   return { text };
 }
 
-// Removed players stay out for the rest of the session, by peer id and by the
-// stable id they send in their hello.
-export function banGuest(hub, peer, sid) {
+// Removed players stay out for the rest of the session, by peer id, by the
+// stable id they send in their join metadata, and by the hidden player id in
+// their hello (the one a reload does not change). Only the host ever holds it.
+export const PID_CAP = 50;
+export const BANNED_PIDS_KEY = "wordle.bannedPids";
+
+export function banGuest(hub, peer, sid, pid) {
   if (peer) hub.banPeers.add(peer);
   if (sid) hub.banSids.add(sid);
+  const ok = validPlayerId(pid);
+  if (ok) {
+    hub.banPids.delete(ok);
+    hub.banPids.add(ok);
+    while (hub.banPids.size > PID_CAP) hub.banPids.delete(hub.banPids.values().next().value);
+  }
 }
-export const isBanned = (hub, peer, sid) => hub.banPeers.has(peer) || (Boolean(sid) && hub.banSids.has(sid));
+export const isBanned = (hub, peer, sid, pid) =>
+  hub.banPeers.has(peer) || (Boolean(sid) && hub.banSids.has(sid)) || (Boolean(validPlayerId(pid)) && hub.banPids.has(pid));
+
+// The banned player ids for the code being hosted, in sessionStorage, so a
+// host that reloads and reopens the same code keeps them. `storage` has get,
+// set and remove. Another code starts clean.
+export function saveBannedPids(storage, code, hub) {
+  storage.set(BANNED_PIDS_KEY, JSON.stringify([...hub.banPids].slice(-PID_CAP)));
+  storage.set(BANNED_PIDS_KEY + "Code", String(code));
+}
+
+export function restoreBannedPids(storage, code, hub) {
+  if (storage.get(BANNED_PIDS_KEY + "Code") !== String(code)) return;
+  try {
+    const list = JSON.parse(storage.get(BANNED_PIDS_KEY));
+    if (Array.isArray(list)) for (const pid of list.slice(-PID_CAP)) banGuest(hub, "", "", pid);
+  } catch {
+    // Unreadable: nothing restored.
+  }
+}
+
+export function clearBannedPids(storage) {
+  storage.remove(BANNED_PIDS_KEY);
+  storage.remove(BANNED_PIDS_KEY + "Code");
+}
 
 // A relayed message as a guest believes it, or null.
 export function cleanChatRelay(m) {
