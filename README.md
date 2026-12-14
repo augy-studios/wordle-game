@@ -154,6 +154,31 @@ Pairing is per `docs/STUN-p2p-spec.md`, with the Cloudflare TURN fallback of
 the most reliable way in. Races need a connection to pair, even though the rest
 of the app works offline.
 
+## Online matches
+
+"Find a match" in the race panel pairs a player with strangers who are also
+searching, then plays an ordinary ranked race (with its usual unranked
+fallback) over the same pairing as a hosted race.
+
+- The player picks a match size, 2 to 4. Only players who picked the same
+  size are matched. The browser polls `POST /api/match` about every two
+  seconds (`js/matchmaking.js`); the queue is the table shared by every
+  uwugames app (`migrations/005_uwugames_matchmaking.sql`).
+- Skill first, then anyone: the server works out each search's skill once,
+  and the SQL matches within a window of 0.1 that widens to anyone after 30
+  seconds. Unrated players count as 0.5.
+- Skill is a percentile (1 is best) among everyone who has submitted ranked
+  rounds, from this browser's own `client_key`: the mean of its best three
+  submitted round scores (`wordle_match_skill`,
+  `migrations/006_wordle_match_skill.sql`, called by `api/_lib/skill.js`).
+  Without that migration players are matched unrated.
+- The longest-waiting player hosts, with their code and options; the others
+  join it, retrying "nobody is hosting" for 20 seconds. The host starts the
+  race when everyone matched is in, or after 30 seconds with two or more, and
+  gives up with "Search again" if nobody came.
+- Manual setup: a Vercel Firewall rule on `/api/match`, keyed by IP, 120
+  requests per 60 seconds, action Deny.
+
 ## First setup
 
 1. Run `migrations/001_wordle_schema.sql`, `002_wordle_anticheat.sql`,
@@ -210,6 +235,8 @@ the next number.
 | `002_wordle_anticheat.sql` | Guess times and a flag on each round; submit needs the playing browser's `client_key` and refuses flagged rounds. |
 | `003_wordle_tries_by_length.sql` | Each round keeps its number of tries; start round takes it, and stats count wins past six guesses. |
 | `004_wordle_race.sql` | Ranked network races: a `race_id` on each round, and start round takes it (the five argument version is dropped so existing calls resolve to the new one). Needed for ranked races; without it a race is unranked. |
+| `005_uwugames_matchmaking.sql` | The shared online match queue (same file in every uwugames repo, safe to run again). |
+| `006_wordle_match_skill.sql` | `wordle_match_skill`, a player's percentile for online matches. Optional: without it players are matched unrated. |
 
 Every table has row level security on with no policies. Only the service role
 key, used by the Vercel functions, can read or write.

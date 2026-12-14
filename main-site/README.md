@@ -225,6 +225,31 @@ To test the relay on purpose, open the console on the guest and run
 check the selected pair in `chrome://webrtc-internals` or `about:webrtc`: it
 should have a `relay` candidate.
 
+## Online matches
+
+"Find a match" in the race panel pairs a player with strangers who are also
+searching, then plays an ordinary ranked race (with its usual unranked
+fallback) over the same pairing as a hosted race.
+
+- The player picks a match size, 2 to 4. Only players who picked the same
+  size are matched. The browser polls `POST /api/match` about every two
+  seconds (`js/matchmaking.js`); the queue is the table shared by every
+  uwugames app (`migrations/005_uwugames_matchmaking.sql`).
+- Skill first, then anyone: the server works out each search's skill once,
+  and the SQL matches within a window of 0.1 that widens to anyone after 30
+  seconds. Unrated players count as 0.5.
+- Skill is a percentile (1 is best) among everyone who has submitted ranked
+  rounds, from this browser's own `client_key`: the mean of its best three
+  submitted round scores (`wordle_match_skill`,
+  `migrations/006_wordle_match_skill.sql`, called by `api/_lib/skill.js`).
+  Without that migration players are matched unrated.
+- The longest-waiting player hosts, with their code and options; the others
+  join it, retrying "nobody is hosting" for 20 seconds. The host starts the
+  race when everyone matched is in, or after 30 seconds with two or more, and
+  gives up with "Search again" if nobody came.
+- Manual setup: a Vercel Firewall rule on `/api/match`, keyed by IP, 120
+  requests per 60 seconds, action Deny.
+
 ## API
 
 All take and return JSON. Round endpoints need `client_key`, a random id the

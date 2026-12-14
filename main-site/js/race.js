@@ -93,7 +93,8 @@ import {
   raceOver,
   standings,
 } from "./racecore.js";
-import { api } from "./api.js";
+import { api, clientKey } from "./api.js";
+import { MatchSearch, formatWait } from "./matchmaking.js";
 import { endedByRace, fromView, resumeSolo, soloAtStake, submitRound } from "./game.js";
 import { openLeaderboard } from "./leaderboard.js";
 import { qrToSvg } from "./qr.js";
@@ -136,6 +137,12 @@ const RESEND_MS = 1000;
 // before the host's own clock did.
 const LATE_JOIN_MS = RACE_FRESH_MS - 15000;
 
+// How long a match host waits for the others, and how long a guest keeps
+// trying a host that has not registered yet.
+const MATCH_WAIT_MS = 30000;
+const MATCH_JOIN_MS = 20000;
+const MATCH_RETRY_MS = 2000;
+
 // A round the server refuses to go on with.
 const GONE = new Set(["round_not_found", "round_over", "round_expired"]);
 
@@ -174,6 +181,10 @@ const session = {
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches;
 
 let role = null; // "host", "guest" or null
+// The online match being searched for: { search, timer }; and the one being
+// played: { text, size, role, code, joinStart }.
+let match = null;
+let online = null;
 let snap = null; // the snapshot on screen, the same shape on both ends
 
 // This device's own ranked round in the race on screen. Only ranked races
@@ -308,7 +319,7 @@ function armed(button, label, armedLabel) {
 
 /* ---- the screen ---- */
 
-const PANELS = ["raceChoose", "raceLobby", "racePlay", "raceOver"];
+const PANELS = ["raceChoose", "raceSearch", "raceLobby", "racePlay", "raceOver"];
 const viewOpen = () => !$("raceView").hidden;
 
 function showPanel(name) {
@@ -328,6 +339,7 @@ export function openRace() {
 
 function closeRace() {
   if (role) return;
+  cancelSearch();
   $("raceView").hidden = true;
   document.querySelector("main.game").hidden = false;
   document.body.classList.remove("in-race");
@@ -340,6 +352,10 @@ function closeRace() {
 
 function showChoose() {
   lastSig = "";
+  if (match?.search) {
+    showPanel("raceSearch");
+    return;
+  }
   showPanel("raceChoose");
   $("raceStale").hidden = true;
   $("raceSoloWarn").hidden = !soloAtStake();
@@ -409,6 +425,10 @@ function renderLobby(s) {
   $("raceCount").textContent = `${s.seats.length} of ${MAX_PLAYERS} players`;
   $("raceGuestWord").textContent = `The word will have ${s.length} letters, with ${s.tries} tries.`;
   $("raceSoloNote").hidden = !soloAtStake();
+  $("raceOnline").hidden = !online;
+  $("raceMatchInfo").hidden = !online;
+  if (online) $("raceMatchInfo").textContent = online.text;
+  if (online) $("raceNewCodeBtn").hidden = true;
   if (document.activeElement !== $("raceLength")) $("raceLength").value = String(s.length);
   if (role === "host") {
     const ready = s.seats.filter((x) => x.connected).length >= 2 && wordsReady();
@@ -1170,7 +1190,7 @@ function guestLeft(peer) {
   const link = hostConn.links.get(peer);
   guestGone(peer);
   if (link) hostConn.drop(link);
-  if (H.phase === "lobby" && !H.seats.some((s, i) => i > 0 && s.connected)) restartWithFreshCode();
+  if (H.phase === "lobby" && !H.online && !H.seats.some((s, i) => i > 0 && s.connected)) restartWithFreshCode();
 }
 
 function hostGuess(i, guess) {
@@ -1286,6 +1306,7 @@ function hostTick() {
 
   if (now - lastSilentCheck >= 500) {
     lastSilentCheck = now;
+    autoStartMatch(now);
     // Guests heard from in a while have gone, whatever PeerJS says.
     H.seats.forEach((s, i) => {
       if (i > 0 && s.peer && s.heard && now - s.heard > SILENT_GUEST_MS) {
@@ -1297,13 +1318,37 @@ function hostTick() {
   }
 }
 
-async function startHosting() {
+// An online match starts by itself: once everybody who was matched is here,
+// or after 30 seconds with at least two. With nobody by then, it is dropped.
+function autoStartMatch(now) {
+  if (!H?.online || H.phase !== "lobby" || H.starting || now - H.autoAt < 5000) return;
+  const here = H.seats.filter((s) => s.connected).length;
+  const waited = now - H.matchAt;
+  if (here >= H.matchSize || (waited >= MATCH_WAIT_MS && here >= 2)) {
+    H.autoAt = now;
+    hostStartRace();
+  } else if (waited >= MATCH_WAIT_MS && here < 2) {
+    leave();
+    searchFailed("Nobody joined your match in time.");
+  }
+}
+
+async function startHosting(matchCode = null) {
   if (hostConn || role === "guest") return;
   role = "host";
   H = freshHost(ownName() || "Host");
-  const stored = store.get(HOST_CODE_KEY);
-  H.code = isValidCode(stored) ? normaliseCode(stored) : generateCode();
-  session.set(ACTIVE_KEY, JSON.stringify({ role: "host" }));
+  if (matchCode) {
+    // An online match: its own code, never the stored personal one.
+    H.code = matchCode;
+    H.online = true;
+    H.matchSize = online?.size ?? 2;
+    H.matchAt = Date.now();
+    H.autoAt = 0;
+  } else {
+    const stored = store.get(HOST_CODE_KEY);
+    H.code = isValidCode(stored) ? normaliseCode(stored) : generateCode();
+    session.set(ACTIVE_KEY, JSON.stringify({ role: "host" }));
+  }
   // Needed to pick words and to check guesses; pairing does not wait for it.
   loadWords().then(
     () => {
@@ -1331,7 +1376,7 @@ function fillLengths() {
 }
 
 async function connectHost() {
-  store.set(HOST_CODE_KEY, H.code);
+  if (!H.online) store.set(HOST_CODE_KEY, H.code);
   showCode(H.code);
   broadcast();
 
@@ -1339,6 +1384,10 @@ async function connectHost() {
   hostConn = mine;
   mine.addEventListener("status", ({ detail }) => {
     if (hostConn !== mine) return;
+    if (detail.taken && H?.online) {
+      renderStatus(detail);
+      return;
+    }
     if (detail.taken && !retriedTaken) {
       // Another tab holds it, or the broker has not let go of it yet.
       retriedTaken = true;
@@ -1373,7 +1422,7 @@ function stopHostConn() {
 async function restartWithFreshCode() {
   if (!H) return;
   stopHostConn();
-  store.remove(HOST_CODE_KEY);
+  if (!H.online) store.remove(HOST_CODE_KEY);
   H.epoch += 1;
   H.code = generateCode();
   H.seats = [H.seats[0]];
@@ -1531,6 +1580,14 @@ function onGuestStatus(mine, detail) {
       });
     }
   }
+  // An online match's host may not have registered with the broker yet.
+  if (
+    detail.status === "error" && detail.type === "peer-unavailable" && online?.role === "guest" && !snap &&
+    Date.now() - online.joinStart < MATCH_JOIN_MS
+  ) {
+    setTimeout(() => guest === mine && role === "guest" && join(guestCode), MATCH_RETRY_MS);
+    return;
+  }
   // Never got in: back to the first screen, with the reason.
   if ((detail.status === "unreachable" || detail.status === "error") && !snap) {
     failJoin(detail.status === "error" ? detail.message : UNREACHABLE);
@@ -1554,9 +1611,90 @@ function failJoin(text) {
   clearInterval(staleTimer);
   clearTimeout(prefetchTimer);
   g?.close();
+  const wasMatch = Boolean(online);
   resetLocal();
   say(text, true);
-  if (viewOpen()) showPanel("raceChoose");
+  if (wasMatch) searchFailed(text);
+  else if (viewOpen()) showPanel("raceChoose");
+}
+
+/* ---- online matches ---- */
+
+const matchName = () => cleanName(getSettings().name) || "";
+
+function searchText(detail) {
+  const others = detail.searching;
+  return `Searching for players… ${formatWait(detail.waitedMs)}. ${others} other${others === 1 ? "" : "s"} searching.`;
+}
+
+function startSearch() {
+  if (match || role) return;
+  const size = Number($("raceMatchSize").value) || 2;
+  const search = new MatchSearch({
+    clientKey: clientKey(),
+    size,
+    code: generateCode(),
+    name: matchName(),
+    settings: { word: `${getSettings().length} letters` },
+  });
+  match = { search };
+  search.addEventListener("status", ({ detail }) => {
+    if (match?.search === search) {
+      $("raceSearchText").textContent = searchText(detail);
+    }
+  });
+  search.addEventListener("matched", ({ detail }) => {
+    if (match?.search !== search) return;
+    match = null;
+    onMatched(detail);
+  });
+  search.addEventListener("error", ({ detail }) => {
+    if (match?.search !== search) return;
+    match = null;
+    searchFailed(detail.message);
+  });
+  $("raceSearchTitle").textContent = "Searching for players";
+  $("raceSearchText").textContent = searchText({ waitedMs: 0, searching: 0 });
+  $("raceSearchAgainBtn").hidden = true;
+  $("raceSearchCancelBtn").hidden = false;
+  say("");
+  showPanel("raceSearch");
+  search.start();
+}
+
+function cancelSearch() {
+  const m = match;
+  match = null;
+  m?.search.cancel();
+}
+
+function searchFailed(text) {
+  $("raceSearchTitle").textContent = "No match";
+  $("raceSearchText").textContent = text;
+  $("raceSearchAgainBtn").hidden = false;
+  $("raceSearchCancelBtn").hidden = false;
+  say("");
+  if (viewOpen()) showPanel("raceSearch");
+}
+
+function onMatched(d) {
+  const names = d.players.map((p) => p.name || "Player");
+  const opts = Object.values(d.settings).join(", ");
+  online = {
+    size: d.size,
+    role: d.role,
+    code: d.code,
+    joinStart: Date.now(),
+    text: `Match found: ${names.join(", ")}.${opts ? ` Host's options: ${opts}.` : ""}`,
+  };
+  $("raceSearchTitle").textContent = "Match found";
+  $("raceSearchText").textContent = online.text;
+  if (d.role === "host") {
+    startHosting(d.code);
+  } else {
+    role = null;
+    join(d.code);
+  }
 }
 
 /* ---- leaving ---- */
@@ -1573,6 +1711,7 @@ function resetLocal() {
   lockedUntil = 0;
   drawn = { r: -1, key: "", rows: 0 };
   mine = null;
+  online = null;
   resultFor = "";
   noRoundFor = "";
   clearTimeout(keyTimer);
@@ -1620,17 +1759,33 @@ export function initRace() {
   const joinSure = armed($("raceJoinLabel"), "Join", "Tap again to give up your round");
   $("raceHostBtn").addEventListener("click", () => {
     if (soloAtStake() && !hostSure()) return;
+    cancelSearch();
     startHosting();
   });
   $("raceJoinForm").addEventListener("submit", (e) => {
     e.preventDefault();
     if (soloAtStake() && !joinSure()) return;
+    cancelSearch();
     join($("raceJoinCode").value);
   });
   $("raceRetryBtn").addEventListener("click", () => {
     if (snap?.ranked && snap.raceId && mine?.status === "error") joinRanked(snap.raceId);
   });
   $("raceSubmitForm").addEventListener("submit", onResultSubmit);
+  const findSure = armed($("raceFindLabel"), "Find a match", "Tap again to give up your round and search");
+  $("raceFindBtn").addEventListener("click", () => {
+    if (soloAtStake() && !findSure()) return;
+    startSearch();
+  });
+  $("raceSearchCancelBtn").addEventListener("click", () => {
+    cancelSearch();
+    online = null;
+    showChoose();
+  });
+  $("raceSearchAgainBtn").addEventListener("click", () => {
+    online = null;
+    startSearch();
+  });
   $("raceBoardBtn").addEventListener("click", () => openLeaderboard());
   $("raceJoinCode").addEventListener("input", (e) => {
     const c = normaliseCode(e.target.value);
@@ -1652,7 +1807,7 @@ export function initRace() {
     H.race = null;
     broadcast();
   });
-  $("raceNewCodeBtn").addEventListener("click", () => role === "host" && restartWithFreshCode());
+  $("raceNewCodeBtn").addEventListener("click", () => role === "host" && !H?.online && restartWithFreshCode());
   $("raceCopyBtn").addEventListener("click", async () => {
     if (!H) return;
     $("raceCopyLabel").textContent = (await copyText(joinLink(H.code))) ? "Copied" : "Copy failed";

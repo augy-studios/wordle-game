@@ -624,6 +624,7 @@ main.game[hidden] { display: none !important; }
   border-radius: 16px;
 }
 .race-panel .mode-note { text-align: center; }
+.race-find { display: flex; flex-direction: column; gap: 6px; }
 .race-title {
   font-size: 1.3rem;
   color: var(--brand-ink);

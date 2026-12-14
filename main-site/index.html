@@ -197,6 +197,17 @@
                 <button class="btn btn-primary" type="button" id="raceHostBtn">
                     <span data-icon="people"></span><span class="race-btn-label" id="raceHostLabel">Host a race</span>
                 </button>
+                <div class="race-find">
+                    <label for="raceMatchSize" class="modal-section-label">Or play strangers online</label>
+                    <div class="name-row">
+                        <select id="raceMatchSize" class="field select" aria-label="Match size">
+                            <option value="2">2 players</option>
+                            <option value="3">3 players</option>
+                            <option value="4">4 players</option>
+                        </select>
+                        <button class="btn btn-primary" type="button" id="raceFindBtn"><span class="race-btn-label" id="raceFindLabel">Find a match</span></button>
+                    </div>
+                </div>
                 <form class="race-join" id="raceJoinForm" autocomplete="off" novalidate>
                     <label for="raceJoinCode" class="modal-section-label">Or join with a code</label>
                     <div class="name-row">
@@ -208,8 +219,19 @@
                 <button class="btn btn-quiet" type="button" id="raceBackBtn">Back to my round</button>
             </section>
 
+            <section class="race-panel glass" id="raceSearch" hidden>
+                <h3 class="race-title" id="raceSearchTitle">Searching for players</h3>
+                <p class="mode-note" id="raceSearchText" role="status" aria-live="polite"></p>
+                <div class="race-row">
+                    <button class="btn btn-primary" type="button" id="raceSearchAgainBtn" hidden>Search again</button>
+                    <button class="btn btn-quiet" type="button" id="raceSearchCancelBtn">Cancel</button>
+                </div>
+            </section>
+
             <section class="race-panel glass" id="raceLobby" hidden>
                 <h3 class="race-title">Race lobby</h3>
+                <p class="race-row"><span class="chip" id="raceOnline" hidden>Online match</span></p>
+                <p class="mode-note" id="raceMatchInfo" hidden></p>
                 <p class="mode-note">
                     A ranked race: each player's round can go on the leaderboard. If the host cannot reach the game
                     server when the race starts, it is played unranked and every screen says so.
