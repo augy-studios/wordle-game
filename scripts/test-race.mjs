@@ -590,3 +590,21 @@ if (failed) {
   process.exit(1);
 }
 console.log(`test-race: ${count} checks passed`);
+
+// Reopening an online match after a reload.
+{
+  const { parseOnlineMatch, MATCH_KEEP_MS } = await import(pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), "..", "main-site", "js", "racecore.js")).href);
+  const isCode = (c) => /^[A-Z0-9]{6}$/.test(c);
+  const now = 1_000_000_000;
+  const stored = (o) => JSON.stringify({ role: "host", code: "ABC234", size: 2, players: [], settings: {}, at: now - 1000, ...o });
+  let n = 0;
+  const ok = (cond, what) => { if (!cond) { console.error("FAIL:", what); process.exit(1); } n++; };
+  ok(parseOnlineMatch(stored({}), now, isCode)?.code === "ABC234", "fresh match read back");
+  ok(parseOnlineMatch(stored({ role: "guest" }), now, isCode)?.role === "guest", "guest read back");
+  ok(parseOnlineMatch(stored({ at: now - MATCH_KEEP_MS - 1 }), now, isCode) === null, "stale match dropped");
+  ok(parseOnlineMatch(stored({ at: now + 5000 }), now, isCode) === null, "future timestamp dropped");
+  ok(parseOnlineMatch(stored({ role: "x" }), now, isCode) === null, "bad role dropped");
+  ok(parseOnlineMatch(stored({ code: "no" }), now, isCode) === null, "bad code dropped");
+  ok(parseOnlineMatch("{oops", now, isCode) === null && parseOnlineMatch(null, now, isCode) === null, "unreadable dropped");
+  console.log(`test-race: ${n} online match resume checks passed`);
+}

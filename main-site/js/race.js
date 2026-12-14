@@ -97,6 +97,7 @@ import {
   endAll,
   giveUp,
   isBanned,
+  parseOnlineMatch,
   places,
   playGuess,
   raceOver,
@@ -131,6 +132,11 @@ const ACTIVE_KEY = "wordle.raceActive";
 // sessionStorage: this tab's ranked round in the race on screen, so a reload
 // takes it back instead of asking for another.
 const ROUND_KEY = "wordle.raceRound";
+
+// sessionStorage: the online match this tab is in, so a reload reopens it as a
+// party: { role, code, size, players, settings, at }. Forgotten when the
+// player leaves, the party ends, or it is older than MATCH_KEEP_MS.
+const ONLINE_KEY = "wordle.onlineMatch";
 
 // Relay credentials are fetched ahead while a slow direct attempt runs.
 const PREFETCH_AFTER_MS = 5000;
@@ -197,6 +203,9 @@ let role = null; // "host", "guest" or null
 // played: { text, size, role, code, joinStart }.
 let match = null;
 let online = null;
+// A guest back after a reload, in the same retry window as a match guest:
+// { joinStart }.
+let resumeJoin = null;
 let snap = null; // the snapshot on screen, the same shape on both ends
 
 // This device's own ranked round in the race on screen. Only ranked races
@@ -447,6 +456,10 @@ function renderLobby(s) {
   $("raceMatchInfo").hidden = !online;
   if (online) $("raceMatchInfo").textContent = online.text;
   if (online) $("raceNewCodeBtn").hidden = true;
+  if (!online && H?.resumed) {
+    $("raceMatchInfo").hidden = false;
+    $("raceMatchInfo").textContent = `Reopened your online match: players can rejoin with code ${H.code}.`;
+  }
   if (document.activeElement !== $("raceLength")) $("raceLength").value = String(s.length);
   if (role === "host") {
     const ready = s.seats.filter((x) => x.connected).length >= 2 && wordsReady();
@@ -1423,7 +1436,7 @@ function autoStartMatch(now) {
   }
 }
 
-async function startHosting(matchCode = null) {
+async function startHosting(matchCode = null, resume = null) {
   if (hostConn || role === "guest") return;
   role = "host";
   H = freshHost(ownName() || "Host");
@@ -1434,6 +1447,15 @@ async function startHosting(matchCode = null) {
     H.matchSize = online?.size ?? 2;
     H.matchAt = Date.now();
     H.autoAt = 0;
+  } else if (resume) {
+    // Reopened after a reload: the same code and options, as an ordinary
+    // party the host starts by hand. The stored personal host code is left
+    // alone, and so is ACTIVE_KEY: this tab's ONLINE_KEY brings it back.
+    H.code = resume.code;
+    H.resumed = true;
+    H.takenRetries = 0;
+    const length = Number(/^(\d+) letters/.exec(resume.settings?.word ?? "")?.[1]);
+    if (Number.isInteger(length) && length >= 2 && length <= 32) H.length = length;
   } else {
     const stored = store.get(HOST_CODE_KEY);
     H.code = isValidCode(stored) ? normaliseCode(stored) : generateCode();
@@ -1466,7 +1488,7 @@ function fillLengths() {
 }
 
 async function connectHost() {
-  if (!H.online) store.set(HOST_CODE_KEY, H.code);
+  if (!H.online && !H.resumed) store.set(HOST_CODE_KEY, H.code);
   showCode(H.code);
   broadcast();
 
@@ -1476,6 +1498,16 @@ async function connectHost() {
     if (hostConn !== mine) return;
     if (detail.taken && H?.online) {
       renderStatus(detail);
+      return;
+    }
+    if (detail.taken && H?.resumed && H.takenRetries < MATCH_JOIN_MS / MATCH_RETRY_MS) {
+      // The broker may still hold this tab's old registration of the code.
+      H.takenRetries += 1;
+      setTimeout(() => {
+        if (hostConn !== mine || !H) return;
+        stopHostConn();
+        connectHost();
+      }, MATCH_RETRY_MS);
       return;
     }
     if (detail.taken && !retriedTaken) {
@@ -1512,9 +1544,13 @@ function stopHostConn() {
 async function restartWithFreshCode() {
   if (!H) return;
   stopHostConn();
-  if (!H.online) store.remove(HOST_CODE_KEY);
+  if (!H.online && !H.resumed) store.remove(HOST_CODE_KEY);
   H.epoch += 1;
   H.code = generateCode();
+  if (H.resumed) {
+    H.takenRetries = 0;
+    rememberOnline({ code: H.code });
+  }
   H.seats = [H.seats[0]];
   H.phase = "lobby";
   H.race = null;
@@ -1678,8 +1714,8 @@ function onGuestStatus(mine, detail) {
   }
   // An online match's host may not have registered with the broker yet.
   if (
-    detail.status === "error" && detail.type === "peer-unavailable" && online?.role === "guest" && !snap &&
-    Date.now() - online.joinStart < MATCH_JOIN_MS
+    detail.status === "error" && detail.type === "peer-unavailable" && !snap &&
+    Date.now() - (online?.role === "guest" ? online : resumeJoin ?? { joinStart: 0 }).joinStart < MATCH_JOIN_MS
   ) {
     setTimeout(() => guest === mine && role === "guest" && join(guestCode), MATCH_RETRY_MS);
     return;
@@ -1715,6 +1751,21 @@ function failJoin(text) {
 }
 
 /* ---- online matches ---- */
+
+// The stored online match of this tab, or null once stale or unreadable.
+export function readOnline(now = Date.now()) {
+  const m = parseOnlineMatch(session.get(ONLINE_KEY), now, isValidCode);
+  if (!m) {
+    session.remove(ONLINE_KEY);
+    return null;
+  }
+  return { ...m, code: normaliseCode(m.code) };
+}
+
+function rememberOnline(patch) {
+  const m = readOnline();
+  if (m) session.set(ONLINE_KEY, JSON.stringify({ ...m, ...patch }));
+}
 
 const matchName = () => cleanName(getSettings().name) || "";
 
@@ -1783,6 +1834,10 @@ function onMatched(d) {
     joinStart: Date.now(),
     text: `Match found: ${names.join(", ")}.${opts ? ` Host's options: ${opts}.` : ""}`,
   };
+  session.set(
+    ONLINE_KEY,
+    JSON.stringify({ role: d.role, code: d.code, size: d.size, players: names, settings: d.settings, at: Date.now() })
+  );
   $("raceSearchTitle").textContent = "Match found";
   $("raceSearchText").textContent = online.text;
   if (d.role === "host") {
@@ -1808,6 +1863,8 @@ function resetLocal() {
   drawn = { r: -1, key: "", rows: 0 };
   mine = null;
   online = null;
+  resumeJoin = null;
+  session.remove(ONLINE_KEY);
   resultFor = "";
   noRoundFor = "";
   clearTimeout(keyTimer);
@@ -1967,6 +2024,23 @@ export function initRace() {
     // Not straight away over a solo round with a guess in it: the first
     // screen says so, and Join asks again.
     if (isValidCode(fromLink) && !soloAtStake()) join(fromLink);
+    return;
+  }
+
+  // A reload during an online match: reopened as an ordinary party on the
+  // same code. Never a new search.
+  const resumed = readOnline();
+  if (resumed?.role === "host") {
+    tookSolo = true;
+    openRace();
+    startHosting(null, resumed);
+    return;
+  }
+  if (resumed?.role === "guest") {
+    tookSolo = true;
+    openRace();
+    resumeJoin = { joinStart: Date.now() };
+    join(resumed.code);
     return;
   }
 

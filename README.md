@@ -176,6 +176,11 @@ fallback) over the same pairing as a hosted race.
   join it, retrying "nobody is hosting" for 20 seconds. The host starts the
   race when everyone matched is in, or after 30 seconds with two or more, and
   gives up with "Search again" if nobody came.
+- A reload reopens the match as an ordinary party: the tab remembers the match
+  for 15 minutes (`sessionStorage`). The host hosts again under the same code
+  (its personal host code is untouched) and starts by hand; guests rejoin the
+  same code, retrying for 20 seconds, and get their same ranked round back.
+  Nothing searches again.
 - Manual setup: a Vercel Firewall rule on `/api/match`, keyed by IP, 120
   requests per 60 seconds, action Deny.
 

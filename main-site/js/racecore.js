@@ -112,6 +112,23 @@ function cleanMarkRows(rows) {
   return out;
 }
 
+/* ---- reopening an online match after a reload ---- */
+
+export const MATCH_KEEP_MS = 15 * 60 * 1000;
+
+// The stored online match (a JSON string from sessionStorage) if it is
+// readable, well formed and under 15 minutes old; otherwise null.
+export function parseOnlineMatch(raw, now, isCode) {
+  let m = null;
+  try {
+    m = JSON.parse(raw ?? "null");
+  } catch {
+    return null;
+  }
+  const fresh = m && Number.isFinite(m.at) && now - m.at >= 0 && now - m.at < MATCH_KEEP_MS;
+  return fresh && (m.role === "host" || m.role === "guest") && typeof m.code === "string" && isCode(m.code) ? m : null;
+}
+
 /* ---- chat ---- */
 
 // The host's chat state: one rate limit per player id, and who was removed.
