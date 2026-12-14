@@ -46,6 +46,11 @@
 //   { type: "input", r, guess }   guest to host, unranked: a guess in race r
 //   { type: "giveup", r }         guest to host, unranked: ends its board
 //   { type: "ping" }              guest to host: the heartbeat
+//   { type: "chat", text }        guest to host: a chat message, raw
+//   { type: "chat", from, name, text, you }
+//                                 host to guest: a cleaned chat message
+//   { type: "chatSlow" }          host to the sender: too many messages
+//   { type: "kicked" }            host to guest: removed from the game
 //   { type: "reject", r, reason } host to guest, unranked: the guess was not
 //                                 taken (length, not_in_list or over)
 //   { type: "started" }           host to guest: the race is on and cannot be
@@ -79,20 +84,27 @@ import {
   applyProgress,
   buildProgress,
   buildSnapshot,
+  banGuest,
+  cleanChatRelay,
   cleanGuestMessage,
   cleanName,
   cleanReject,
   cleanSid,
   cleanSnapshot,
+  createChatHub,
   createRace,
   createRankedRace,
   endAll,
   giveUp,
+  isBanned,
   places,
   playGuess,
   raceOver,
+  relayChat,
   standings,
 } from "./racecore.js";
+import { addChat, chatNotice, initChat, setChatActive } from "./chat.js";
+import { chatEnabled } from "./chat-core.js";
 import { api, clientKey } from "./api.js";
 import { MatchSearch, formatWait } from "./matchmaking.js";
 import { endedByRace, fromView, resumeSolo, soloAtStake, submitRound } from "./game.js";
@@ -265,6 +277,7 @@ function renderStatus(detail) {
   if (detail.relay && detail.status === "connected" && viaRelay) text = "Connected via relay.";
   say(text, detail.status === "error" || detail.status === "unreachable");
   if (detail.status === "connected" || detail.status === "waiting") wakeLock(true);
+  setChatActive(role !== null && detail.status === "connected");
   if (detail.status === "idle") wakeLock(false);
 }
 
@@ -387,7 +400,7 @@ function render(s) {
   if (!viewOpen()) return;
   // Snapshots come 20 times a second; most are the one before.
   const own = mine && mine.raceId === s.raceId ? [mine.status, mine.error, mine.round?.rows.length, mine.round?.solved, mine.round?.lost, mine.round?.score] : null;
-  const sig = JSON.stringify([s.phase, s.r, s.you, s.length, s.tries, s.answer, s.ranked, s.raceId, s.seats, role, own]);
+  const sig = JSON.stringify([s.phase, s.r, s.you, s.length, s.tries, s.answer, s.ranked, s.raceId, s.seats, role, own, role === "host" && H ? H.seats.map((x) => x.pid) : 0]);
   if (sig === lastSig) return;
   lastSig = sig;
 
@@ -420,7 +433,12 @@ function renderLobby(s) {
   typed = "";
   pending = null;
   $("raceLobbyPlayers").replaceChildren(
-    ...s.seats.map((seat, i) => node("li", seat.connected ? "" : "away", seat.name + tags(s, i)))
+    ...s.seats.map((seat, i) => {
+      const li = node("li", seat.connected ? "" : "away", seat.name + tags(s, i));
+      const pid = role === "host" && i > 0 ? H?.seats[i]?.pid : undefined;
+      if (pid !== undefined) li.append(kickButton(pid, seat.name));
+      return li;
+    })
   );
   $("raceCount").textContent = `${s.seats.length} of ${MAX_PLAYERS} players`;
   $("raceGuestWord").textContent = `The word will have ${s.length} letters, with ${s.tries} tries.`;
@@ -640,7 +658,8 @@ function statusOf(seat, tries) {
 
 // The other players' boards: marks only, no letters.
 function buildOthers(s) {
-  const key = `${s.r}:${s.length}:${s.tries}:${s.seats.length}:${s.you}`;
+  const pids = role === "host" && H ? H.seats.map((x) => x.pid).join(",") : "";
+  const key = `${s.r}:${s.length}:${s.tries}:${s.seats.length}:${s.you}:${pids}`;
   const list = $("raceOthers");
   if (list.dataset.key !== key) {
     list.dataset.key = key;
@@ -668,6 +687,8 @@ function buildOthers(s) {
       const name = node("span", "race-other-name");
       const status = node("span", "race-other-score");
       li.append(grid, name, status);
+      const pid = role === "host" ? H?.seats[i]?.pid : undefined;
+      if (pid !== undefined) li.append(kickButton(pid, seat.name));
       list.append(li);
       minis.set(i, { li, grid, tiles, name, status });
     });
@@ -1063,7 +1084,9 @@ function freshHost(name) {
   const length = getSettings().length;
   return {
     code: null,
-    seats: [{ sid: ownSid(), name, peer: null, connected: true, heard: 0 }],
+    seats: [{ sid: ownSid(), name, peer: null, connected: true, heard: 0, pid: 0 }],
+    nextPid: 1, // a player id per seat, for chat; never reused in a session
+    chat: createChatHub(),
     phase: "lobby", // "lobby", "game", "over"
     r: 0, // which race this is, counted from 1
     race: null, // js/racecore.js
@@ -1113,6 +1136,12 @@ const seatOf = (peer) => H.seats.findIndex((s, i) => i > 0 && s.peer === peer);
 function guestJoined(peer, metadata) {
   const sid = cleanSid(metadata?.sid);
   const name = cleanName(metadata?.name);
+  if (isBanned(H.chat, peer, sid)) {
+    hostConn.send({ type: "kicked" }, peer);
+    const banned = hostConn.links.get(peer);
+    setTimeout(() => banned && hostConn?.drop(banned), 300);
+    return;
+  }
   const i = sid ? H.seats.findIndex((s, j) => j > 0 && s.sid === sid) : -1;
   if (i > 0) {
     // Back after a reload or a drop. A link of theirs that has not yet been
@@ -1124,11 +1153,11 @@ function guestJoined(peer, metadata) {
     if (name) H.seats[i].name = name;
     if (old) hostConn.drop(old);
   } else if (H.phase === "lobby" && H.seats.length < MAX_PLAYERS) {
-    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++ });
   } else if (lateJoinOpen() && H.seats.length < MAX_PLAYERS) {
     // A ranked race can still be joined, for a while: the newcomer takes a
     // round of its own on the server and its board starts empty.
-    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now() });
+    H.seats.push({ sid, name: name || `Player ${H.seats.length + 1}`, peer, connected: true, heard: Date.now(), pid: H.nextPid++ });
     addBoard(H.race);
   } else {
     hostConn.send({ type: H.phase === "lobby" || lateJoinOpen() ? "full" : "started" }, peer);
@@ -1174,6 +1203,9 @@ function hostMessage({ message, from }) {
     case "giveup":
       if (H.phase === "game" && m.r === H.r) hostGiveUp(i);
       break;
+    case "chat":
+      hostChat(i, m.text);
+      break;
     case "bye":
       guestLeft(from);
       break;
@@ -1191,6 +1223,64 @@ function guestLeft(peer) {
   guestGone(peer);
   if (link) hostConn.drop(link);
   if (H.phase === "lobby" && !H.online && !H.seats.some((s, i) => i > 0 && s.connected)) restartWithFreshCode();
+}
+
+// A chat message from seat `i` (0 is the host): cleaned, rate limited and
+// relayed to every device, the sender's included, so all show the same text.
+// The host relays whether or not its own screen shows chat. Names come from
+// the host's own seat list.
+function hostChat(i, raw) {
+  const seat = H?.seats[i];
+  if (!seat) return;
+  const out = relayChat(H.chat, seat.pid, raw);
+  if (!out) return;
+  if (out.slow) {
+    if (i === 0) chatNotice("Slow down a little.");
+    else hostConn?.send({ type: "chatSlow" }, seat.peer);
+    return;
+  }
+  H.seats.forEach((s, j) => {
+    const message = { type: "chat", from: seat.pid, name: seat.name, text: out.text, you: j === i };
+    if (j > 0 && s.peer) hostConn?.send(message, s.peer);
+    else if (j === 0) onChatMessage(message);
+  });
+}
+
+function onChatMessage(message) {
+  if (!chatEnabled()) return;
+  const m = cleanChatRelay(message);
+  if (m) addChat(m);
+}
+
+// Removes a guest for the rest of the session: told, seat freed as if they
+// had left, and refused again by peer id and by their stable id.
+function kickGuest(pid) {
+  if (role !== "host" || !H) return;
+  const i = H.seats.findIndex((s, j) => j > 0 && s.pid === pid);
+  if (i < 0) return;
+  const seat = H.seats[i];
+  if (!window.confirm(`Remove ${seat.name}?`)) return;
+  const j = H.seats.findIndex((s, k) => k > 0 && s.pid === pid);
+  if (j < 0) return;
+  const peer = seat.peer;
+  banGuest(H.chat, peer, seat.sid);
+  if (peer) {
+    hostConn.send({ type: "kicked" }, peer);
+    guestGone(peer);
+    const link = hostConn.links.get(peer);
+    setTimeout(() => link && hostConn?.drop(link), 300);
+  } else {
+    H.seats.splice(j, 1);
+    broadcast();
+  }
+}
+
+function kickButton(pid, name) {
+  const b = node("button", "kick-btn", "Remove");
+  b.type = "button";
+  b.setAttribute("aria-label", `Remove ${name}`);
+  b.addEventListener("click", () => kickGuest(pid));
+  return b;
 }
 
 function hostGuess(i, guess) {
@@ -1520,6 +1610,12 @@ async function attempt(next) {
     } else if (message?.type === "reject") {
       const m = cleanReject(message);
       if (m) onReject(m);
+    } else if (message?.type === "chat") onChatMessage(message);
+    else if (message?.type === "chatSlow") {
+      if (chatEnabled()) chatNotice("Slow down a little.");
+    } else if (message?.type === "kicked") {
+      session.remove(ACTIVE_KEY);
+      failJoin("The host removed you from the game.");
     } else if (message?.type === "full") failJoin("This race is full: four players at most.");
     else if (message?.type === "started") failJoin("That race has already started. Join when it is back in the lobby.");
     else if (message?.type === "reload") failJoin("The host is on a newer version. Reload this page to join.");
@@ -1720,6 +1816,7 @@ function resetLocal() {
   minis.clear();
   session.remove(ACTIVE_KEY);
   session.remove(ROUND_KEY);
+  setChatActive(false);
   wakeLock(false);
 }
 
@@ -1838,6 +1935,13 @@ export function initRace() {
     });
   });
 
+  initChat({
+    onSend(text) {
+      if (!chatEnabled()) return;
+      if (role === "host") hostChat(0, text);
+      else guest?.send({ type: "chat", text });
+    },
+  });
   buildKeyboard();
   document.addEventListener("keydown", onKey);
   hydrateIcons($("raceView"));

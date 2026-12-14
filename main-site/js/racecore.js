@@ -25,6 +25,7 @@
 // player's own letters and everybody else's marks only; the word and every
 // letter arrive once the race is over. Nothing goes on the leaderboard.
 
+import { cleanChat, makeRateLimit } from "./chat-core.js";
 import { MAX_LENGTH, bestScore, evaluate, normaliseWord, scoreRound, tally } from "./rules.js";
 
 export const MAX_PLAYERS = 4;
@@ -86,6 +87,10 @@ export function cleanGuestMessage(m) {
       if (!marks || !STATUSES.has(m.status)) return null;
       return { type: "progress", r: int(m.r, 0, 1e6, -1), marks, status: m.status, points: int(m.points, 0, 1e9, 0) };
     }
+    case "chat":
+      // Raw text; the host cleans it (relayChat). Bounded here so a huge
+      // string is never walked.
+      return typeof m.text === "string" && m.text.length <= 1000 ? { type: "chat", text: m.text } : null;
     case "ping":
     case "bye":
       return { type: m.type };
@@ -105,6 +110,38 @@ function cleanMarkRows(rows) {
     out.push(marks.slice());
   }
   return out;
+}
+
+/* ---- chat ---- */
+
+// The host's chat state: one rate limit per player id, and who was removed.
+export function createChatHub() {
+  return { limit: makeRateLimit(), banPeers: new Set(), banSids: new Set() };
+}
+
+// A message from player `id` (the host's own id included): { text } to relay
+// to everybody, { slow: true } to tell only the sender, or null to drop it.
+export function relayChat(hub, id, raw) {
+  const text = cleanChat(raw);
+  if (text === null) return null;
+  if (!hub.limit.allow(id)) return { slow: true };
+  return { text };
+}
+
+// Removed players stay out for the rest of the session, by peer id and by the
+// stable id they send in their hello.
+export function banGuest(hub, peer, sid) {
+  if (peer) hub.banPeers.add(peer);
+  if (sid) hub.banSids.add(sid);
+}
+export const isBanned = (hub, peer, sid) => hub.banPeers.has(peer) || (Boolean(sid) && hub.banSids.has(sid));
+
+// A relayed message as a guest believes it, or null.
+export function cleanChatRelay(m) {
+  if (!m || m.type !== "chat" || typeof m.text !== "string") return null;
+  const text = cleanChat(m.text);
+  if (text === null) return null;
+  return { from: int(m.from, 0, 1e6, -1), name: cleanName(m.name, "Player"), text, own: m.you === true };
 }
 
 const REASONS = new Set(["length", "not_in_list", "over"]);

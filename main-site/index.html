@@ -330,6 +330,28 @@
 
             <p class="race-status" id="raceStatus" role="status" aria-live="polite"></p>
             <p class="race-status error" id="raceStale" role="status" hidden>No word from the host for a moment. The connection may have dropped.</p>
+
+            <!-- Live chat, peer to peer through the host, never stored. js/chat.js drives it. -->
+            <button class="chat-btn" type="button" id="chatBtn" hidden aria-label="Open chat" aria-expanded="false" aria-controls="chatPanel">
+                <span data-icon="chat"></span><span class="chat-badge" id="chatBadge" hidden></span>
+            </button>
+            <section class="chat-panel glass" id="chatPanel" hidden aria-label="Chat">
+                <div class="chat-head">
+                    <h3 class="chat-title">Chat</h3>
+                    <button class="icon-btn small" type="button" id="chatCloseBtn" aria-label="Close chat"><span data-icon="close"></span></button>
+                </div>
+                <p class="chat-muted" id="chatMuted" hidden></p>
+                <div class="chat-log" id="chatLog" role="log" aria-live="polite" aria-label="Messages" tabindex="0"></div>
+                <p class="chat-notice" id="chatNotice" role="status" aria-live="polite"></p>
+                <div class="chat-quick" id="chatQuick" role="group" aria-label="Quick reactions"></div>
+                <form class="chat-form" id="chatForm" autocomplete="off">
+                    <label for="chatInput" class="visually-hidden">Message</label>
+                    <input id="chatInput" class="field" type="text" maxlength="140" placeholder="Say something" enterkeyhint="send" autocomplete="off" spellcheck="false">
+                    <span class="chat-count" id="chatCount" aria-hidden="true"></span>
+                    <button class="btn btn-primary" type="submit">Send</button>
+                </form>
+                <button class="chat-off" type="button" id="chatOffBtn">Turn chat off</button>
+            </section>
         </main>
 
         <footer class="foot">
@@ -447,6 +469,14 @@
             </button>
             <p class="mode-note">Green letters stay in place and gold letters must be used again. Changes apply from
                 the next round.</p>
+
+            <p class="modal-section-label">Chat</p>
+            <button class="setting-toggle" type="button" role="switch" aria-checked="true" id="chatSwitch">
+                <span>Chat in multiplayer games</span>
+                <span class="switch-state"></span><span class="switch" aria-hidden="true"></span>
+            </button>
+            <p class="mode-note">Chat goes straight between the players and is never stored. Off hides it on this
+                device and drops anything sent to you.</p>
 
             <p class="mode-note">
                 The leaderboard name is filled in whenever you add a round, so it is always the last one you used.

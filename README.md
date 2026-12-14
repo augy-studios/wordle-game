@@ -179,6 +179,25 @@ fallback) over the same pairing as a hosted race.
 - Manual setup: a Vercel Firewall rule on `/api/match`, keyed by IP, 120
   requests per 60 seconds, action Deny.
 
+## Live chat
+
+Every network race and online match has a chat (the speech bubble button in the
+race screen), in the lobby and during play.
+
+- Peer to peer only: messages go over the race's own connection, relayed by the
+  host. They are never sent to or stored on a server, and are gone when the
+  game ends. `main-site/js/chat-core.js` is the file shared by every uwu game.
+- Free text up to 140 characters, run through the GFTV word filter (links
+  become `[link]`), plus one-tap quick reactions. The host cleans every
+  message, so a modified client cannot skip the filter for anyone else.
+- Host-enforced rate limit: 3 messages per 5 seconds per player; over it, only
+  the sender is told to slow down.
+- Mute a player (this device, this session) from their message; "Turn chat
+  off" in the panel or in Settings hides chat on this device and drops
+  anything sent to you (the host still relays for others).
+- The host can remove a guest ("Remove" next to their name, with a confirm):
+  they are told, their seat is freed, and they cannot rejoin that session.
+
 ## First setup
 
 1. Run `migrations/001_wordle_schema.sql`, `002_wordle_anticheat.sql`,
