@@ -37,6 +37,27 @@ function peerOptions(iceServers = STUN_SERVERS) {
   return { debug: 0, config: { iceServers } };
 }
 
+// A guest that lost its host keeps asking for the same code: 1.5s, 3s, then
+// every 5s, for two minutes.
+export const REJOIN_FOR_MS = 120000;
+const REJOIN_STEPS_MS = [1500, 3000, 5000];
+export const rejoinDelay = (attempt) => REJOIN_STEPS_MS[Math.min(attempt, REJOIN_STEPS_MS.length - 1)];
+// No state from the host for this long means it is gone.
+export const HOST_SILENT_MS = 6000;
+
+// Host side: may a new link take a seat? A guest back under a stable id that
+// already holds a seat always may (a reload or a dead link not yet noticed).
+export function mayTakeSeat(seated, max, returning) {
+  return returning || seated < max;
+}
+
+// Whether a newcomer is the guest an old link belongs to. Same stable id, and
+// the same hidden player id when both sides have one.
+export function sameGuest(sid, oldSid, pid, oldPid) {
+  if (typeof sid !== "string" || !sid || sid !== oldSid) return false;
+  return !(pid && oldPid && pid !== oldPid);
+}
+
 const BROKER_ERRORS = new Set(["network", "server-error", "socket-error", "socket-closed", "disconnected"]);
 
 /* ---- codes ---- */
@@ -289,21 +310,16 @@ export class Host extends Connection {
       this.refuse(link, "kicked");
       return false;
     }
-    if (this.maxGuests === 1) {
-      // The newcomer replaces the incumbent.
-      for (const old of [...this.links.values()]) this.drop(old);
-    } else {
-      // A guest that comes back, with the stable id it passes in its
-      // metadata, takes over its own seat: the old link may not have
-      // noticed it is gone yet.
-      const sid = link.metadata?.sid;
-      if (typeof sid === "string" && sid) {
-        for (const old of [...this.links.values()]) if (old.metadata?.sid === sid) this.drop(old);
-      }
-      if (this.links.size >= this.maxGuests) {
-        this.refuse(link, "full");
-        return false;
-      }
+    // A guest that comes back, with the stable id it passes in its metadata,
+    // takes over its own seat: the old link may not have noticed it is gone
+    // yet. Anybody else past the cap is told the game is full.
+    const sid = link.metadata?.sid;
+    for (const old of [...this.links.values()]) {
+      if (sameGuest(sid, old.metadata?.sid, pid, this.pids.get(old.peer))) this.drop(old);
+    }
+    if (!mayTakeSeat(this.links.size, this.maxGuests, false)) {
+      this.refuse(link, "full");
+      return false;
     }
     this.links.set(link.peer, link);
     if (pid) this.pids.set(link.peer, pid);
@@ -360,13 +376,27 @@ export class Host extends Connection {
     }
   }
 
-  close() {
+  // `farewell` is told to every guest first, with a flushed close so it
+  // arrives, and the peer lives a moment longer to carry it.
+  close(farewell) {
+    const peer = this.peer;
     for (const link of [...this.pending]) {
       this.pending.delete(link);
       link.close();
     }
-    for (const link of [...this.links.values()]) this.drop(link);
-    this.destroyPeer();
+    if (farewell && this.links.size > 0 && peer) {
+      this.send(farewell);
+      for (const link of [...this.links.values()]) {
+        this.links.delete(link.peer);
+        this.pids.delete(link.peer);
+        link.close({ flush: true });
+      }
+      this.peer = null;
+      setTimeout(() => peer.destroy(), 1000);
+    } else {
+      for (const link of [...this.links.values()]) this.drop(link);
+      this.destroyPeer();
+    }
     this.setStatus("idle");
   }
 }
