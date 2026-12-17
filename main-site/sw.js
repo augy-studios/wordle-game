@@ -39,7 +39,7 @@
 // 5. wordlist.json is precached. Without it there are no practice rounds,
 //    and practice rounds are what this site plays offline.
 
-const VERSION = "wordle-v13";
+const VERSION = "wordle-v14";
 
 const SHELL = `wordle-shell-${VERSION}`;
 
