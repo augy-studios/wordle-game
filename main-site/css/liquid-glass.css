@@ -22,7 +22,7 @@
 }
 :root {
   --lens-tint: color-mix(in srgb, var(--bg, #eef2f0) 62%, transparent);
-  --lens-tint-large: color-mix(in srgb, var(--bg, #eef2f0) 78%, transparent);
+  --lens-tint-large: color-mix(in srgb, var(--bg, #eef2f0) 86%, transparent);
   --lens-light: rgba(255, 255, 255, 0.9);
   --lens-light-low: rgba(255, 255, 255, 0.5);
   --lens-edge: rgba(0, 0, 0, 0.12);
@@ -82,24 +82,78 @@
   .liquid-glass :is(button, a, [role="button"])[data-lens]:active { scale: none; }
 }
 
-/* A few flat shapes far apart on the page, painted by glass-page.js in this
-   element's own colours. */
+/* A few flat shapes far apart behind the page, put there by glass-page.js.
+   Opaque, so overlaps add up to nothing darker. Past 8% the muted text on the
+   page itself drops under 4.5:1. */
 .glass-backdrop {
   position: fixed;
   inset: 0;
   z-index: -1;
-  width: 100%;
-  height: 100%;
+  overflow: hidden;
   pointer-events: none;
   visibility: hidden;
-  transition: none;
-  /* Opaque, so overlaps add up to nothing darker. Past 8% the muted text on
-     the page itself drops under 4.5:1. */
-  background-color: var(--glass-page);
   color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 7%, var(--glass-page));
-  outline-color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 3.5%, var(--glass-page));
+  --shape-fill: color-mix(in srgb, var(--brand-ink, #1f6b3d) 3.5%, var(--glass-page));
+}
+.glass-backdrop svg {
+  position: absolute;
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  fill: var(--shape-fill);
+  stroke: currentColor;
+  stroke-width: 9;
+  stroke-linejoin: round;
 }
 .liquid-glass .glass-backdrop { visibility: visible; }
+/* About 20 small steps a second: smooth at this pace, and lighter than 60. */
+.liquid-glass .glass-backdrop svg { animation: glass-turn 60s steps(1000) infinite; }
+@keyframes glass-turn { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass .glass-backdrop svg { animation-play-state: paused; }
+}
+
+/* ---- drops: buttons that join, stretch and snap, by glass-blobs.js ---- */
+
+/* The joined shape, on the container's ::before, stands in for the buttons'
+   own backgrounds while they move. --drop-path is its outline. */
+@property --drop-path {
+  syntax: "*";
+  inherits: false;
+}
+@property --drop-rim {
+  syntax: "*";
+  inherits: false;
+}
+.liquid-glass :is([data-drops="glass"], [data-drops="fill"])::before,
+.liquid-glass [data-drops="glass"]::after {
+  --drop-path: inherit;
+  --drop-rim: inherit;
+  content: "";
+  position: absolute;
+  inset: -28px;
+  z-index: -1;
+  margin: 0;
+  pointer-events: none;
+  background: var(--drop-fill);
+  clip-path: var(--drop-path, inset(50%));
+}
+.liquid-glass [data-drops="glass"]::before {
+  -webkit-backdrop-filter: blur(6px) saturate(1.5);
+  backdrop-filter: blur(6px) saturate(1.5);
+}
+.liquid-glass [data-drops="glass"]::after {
+  background: var(--lens-light-low);
+  clip-path: var(--drop-rim, inset(50%));
+}
+.liquid-glass [data-drop][data-drop] { transition: none !important; }
+.liquid-glass [data-drop][data-drop]:not([data-drop="keep"]) {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.liquid-glass [data-drop=""][data-drop=""] { background: none !important; }
 
 /* ---- glass over a full-screen canvas, by liquid-glass.js ---- */
 

@@ -21,7 +21,7 @@ functions.
 The top bar, the chat and the dialogs are liquid glass, to
 `docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
 in Chromium, and are frosted with lit edges elsewhere. The game card and race panels are
-content, so they stay plain. `js/glass-page.js` and `css/liquid-glass.css` are
+content, so they stay plain. `js/glass-page.js`, `js/glass-blobs.js` and `css/liquid-glass.css` are
 copied from the spec unchanged; `js/glass.js` says what is glass here.
 Graphics Low in Settings brings back the plain frosted glass.
 
@@ -51,7 +51,7 @@ Settings and Theme.
 | `stats.js` | The stats window: this device's record and the ranked one from the database. |
 | `leaderboard.js` | The leaderboard window, both boards. |
 | `settings.js` | The settings window and the settings themselves. |
-| `glass.js`, `glass-page.js` | Liquid glass: what is glass here, and the lens that draws it (see Liquid glass). |
+| `glass.js`, `glass-page.js`, `glass-blobs.js` | Liquid glass: what is glass here, and the lens that draws it (see Liquid glass). |
 | `theme.js` | The theme system with time-based mode, from `docs/uwuapps-theme.md`, `APP_KEY` "wordle". |
 | `icons.js` | Inline SVG icons. No emoji and no icon font. |
 | `ui.js` | Icon hydration, modals, HTML escaping, local storage that never throws. |

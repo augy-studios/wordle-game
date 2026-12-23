@@ -22,15 +22,17 @@ Apple's own rules, from the Human Interface Guidelines and the WWDC25 session
 | Larger glass is **thicker**: more bend, softer scattering, a deeper shadow | The same, by the element's size |
 | Light from **straight above**, highlights on the top and bottom edges, a **darkened edge** round the glass (iOS 27) | The same |
 | Complex content is **diffused more** than in iOS 26 (iOS 27) | More frost and tint than a clear lens would have |
-| Pressed, it **flexes** and lights up from within | It swells on a spring and brightens |
-| Neighbouring glass **merges** | Over a canvas only. An SVG filter shapes one element at a time |
+| Pressed, it **flexes** and lights up from within | It swells on a spring, follows the finger a little, and brightens |
+| Neighbouring glass **merges**: close together it joins by a curved neck, pulled apart the neck stretches, snaps and both spring back | The same, while something is opened, pressed or chosen. Section 5.4 |
 | Small glass **flips between light and dark** with what is behind it | Not done. A page cannot read what is behind an element. The tint follows the site's light or dark mode, and is strong enough to read over either |
 | Shadows deepen over text and fade over plain backgrounds | Not done, for the same reason. The shadow is soft throughout |
 | A **slider** from ultra clear to fully tinted (iOS 27) | A High and Low setting. Section 6 |
 | Reduce Transparency, Increase Contrast and Reduce Motion change it | Reduced transparency and forced colours turn it off. Reduced motion stops the flexing |
 
 There are **no ripples**. iOS has none: its glass is still until it is touched
-or moved. Nothing on a panel wobbles while it is being read.
+or moved. Nothing on a panel wobbles while it is being read, and a drop that
+lands settles without a ring round it. The background
+shapes in section 5.2 are this kit's own, and not something iOS has.
 
 Sources: Apple's [Materials](https://developer.apple.com/design/human-interface-guidelines/materials)
 and [Meet Liquid Glass](https://developer.apple.com/videos/play/wwdc2025/219/);
@@ -84,7 +86,8 @@ Safari underneath, so an iPhone gets frosted glass from the lens.
 | --- | --- |
 | `liquid-glass.css` | Section 8. Copy it unchanged. |
 | `glass-page.js` | The lens, the background shapes and the High and Low setting, section 9. Copy it unchanged. |
-| `liquid-glass.js` | The renderer for a full-screen canvas, section 10. Copy it unchanged, and only where there is such a canvas. |
+| `glass-blobs.js` | Buttons that join, stretch and snap, section 10. Copy it unchanged, next to `glass-page.js`, which starts it. |
+| `liquid-glass.js` | The renderer for a full-screen canvas, section 11. Copy it unchanged, and only where there is such a canvas. |
 | `glass.js` | A few lines of your own, below: what is glass here. |
 
 Load `liquid-glass.css` before the site's own CSS, and `glass.js` as a module.
@@ -141,9 +144,17 @@ flat shapes behind the page: one every 460 px or so, which is about five on a
 desktop screen and two on a phone. **Keep them few and far apart.** They are a
 hint of texture and not a pattern.
 
+**They turn slowly**, one turn in 45 to 69 seconds, each at its own pace and
+every other one backwards. It is one CSS animation in about 20 small steps a
+second, so no script runs and only the shapes' own corners of the page are
+drawn again. Reduced motion holds them still. There is no circle among them,
+as a turning circle looks still.
+
 - No gradients, orbs or blobs. Flat fills and outlines in the theme's tint.
-- They are drawn again when the theme, the mode or the window changes, and
-  show only on High.
+- Their colours come from the theme, so they follow it by themselves. They show
+  only on High. To change them, set `color` and `--shape-fill` on
+  `.glass-backdrop`.
+- They sit after `body`, so a rule such as `.notice + .page` still holds.
 - The page's colour has to be on `body`, with none on `html`, or `body` paints
   over them.
 - The outline is 7% ink. Past 8%, muted text on the page drops under 4.5:1.
@@ -187,6 +198,9 @@ function frame(now) {
 - A page that draws only now and then sets `live: false`, calls `start()`, and
   calls `invalidate()` when its picture changes.
 - An image or video from another origin needs CORS headers.
+- With both kinds of glass on one page, each sets the `liquid-glass` class on
+  `<html>`. If the canvas glass can stop alone, put the class back in its
+  `onChange`.
 
 | Option | Default | What it does |
 | --- | --- | --- |
@@ -222,6 +236,32 @@ Each element's tint and frost are two custom properties:
 steep at the rim and level in the middle with no visible line. Light bends
 through it by Snell's law. The lens uses the slope of the same curve.
 
+### 5.4 Drops that join, stretch and snap
+
+`startGlass()` turns this on by itself. A page with only the canvas glass calls
+`startBlobs()` from `glass-blobs.js` once. It finds its places in the page:
+
+| Where | What happens |
+| --- | --- |
+| **An edge tray**: `.tray` with a `.tray-tab` and `.tray-buttons`, closed by the class `collapsed` | The buttons pour out of the tab joined together, the necks thin and snap, and each springs into place. Closing gathers them up again |
+| **Small buttons side by side** in a tray, a header, a nav or a glass panel | A pressed one swells, follows the finger up to 11 px, and joins the neighbour it is pushed towards. Let go, it snaps back |
+| **A row with one chosen button** (`.active`, `.selected`, `aria-pressed`, `aria-checked` or `aria-selected`) | The highlight leaves as a drop, and what it left behind follows and lands in it |
+
+**How.** Every moving button is a rounded rectangle on springs. Their distances
+are blended, so two close together share one outline with a curved neck, and
+that outline becomes the `clip-path` of the container's `::before`, which wears
+the glass while the buttons' own backgrounds are off. Over a canvas,
+`liquid-glass.js` does the blending and this only moves the buttons.
+
+- It runs only while something moves, and leaves no style behind. At rest the
+  site's own CSS is in charge.
+- It stays out of the way: a container that already uses `::before` or
+  `::after`, or holds a menu that hangs from something further out, is left
+  as it was.
+- Colour swatches are left alone, as each has a colour of its own.
+- On Low, and with reduced motion, the site's own transitions play instead.
+- The labels stay real text and move with their drops.
+
 ## 6. The High and Low setting
 
 Every site offers it, in its settings window, or in the theme window where
@@ -250,7 +290,9 @@ A site that has a quality setting already uses that one: pass
 **Reading comes first.** Anything can scroll under a bar, so measure text
 against the brightest and the darkest thing that can: 4.5:1 for text, 3:1 for
 icons. The default tint, 62% of the page colour, holds that for `--ink`. It
-does not for `--muted`, so labels on a bar use `--ink`. More frost evens the
+does not for `--muted`, so labels on a bar use `--ink`. Large glass takes 86%,
+which holds it for `--muted` too on most themes; measure, and raise it on a
+dialog that falls short. More frost evens the
 background out but does not change how light it is.
 
 Tune with `--lens-tint`, `--lens-tint-large`, `--lens-light`, `--lens-edge` and
@@ -262,7 +304,7 @@ Tune with `--lens-tint`, `--lens-tint-large`, `--lens-light`, `--lens-edge` and
 | No WebGL2, or no `@property` | The canvas glass never starts |
 | Graphics set to Low | Off, until it is set to High |
 | `prefers-reduced-transparency`, or forced colours | Off, and back on if it changes |
-| `prefers-reduced-motion` | The glass stays. No flexing |
+| `prefers-reduced-motion` | The glass stays. No flexing, no drops, and the background shapes stand still |
 | About 2 s under 25 frames a second | The canvas glass drops to fewer pixels, then off. The lens goes plain for the visit |
 | The GPU drops the context, or a shader fails | The canvas glass turns off, with a warning in the console |
 
@@ -300,7 +342,7 @@ glass is not. That is one more reason for keeping cards plain.
 }
 :root {
   --lens-tint: color-mix(in srgb, var(--bg, #eef2f0) 62%, transparent);
-  --lens-tint-large: color-mix(in srgb, var(--bg, #eef2f0) 78%, transparent);
+  --lens-tint-large: color-mix(in srgb, var(--bg, #eef2f0) 86%, transparent);
   --lens-light: rgba(255, 255, 255, 0.9);
   --lens-light-low: rgba(255, 255, 255, 0.5);
   --lens-edge: rgba(0, 0, 0, 0.12);
@@ -360,24 +402,78 @@ glass is not. That is one more reason for keeping cards plain.
   .liquid-glass :is(button, a, [role="button"])[data-lens]:active { scale: none; }
 }
 
-/* A few flat shapes far apart on the page, painted by glass-page.js in this
-   element's own colours. */
+/* A few flat shapes far apart behind the page, put there by glass-page.js.
+   Opaque, so overlaps add up to nothing darker. Past 8% the muted text on the
+   page itself drops under 4.5:1. */
 .glass-backdrop {
   position: fixed;
   inset: 0;
   z-index: -1;
-  width: 100%;
-  height: 100%;
+  overflow: hidden;
   pointer-events: none;
   visibility: hidden;
-  transition: none;
-  /* Opaque, so overlaps add up to nothing darker. Past 8% the muted text on
-     the page itself drops under 4.5:1. */
-  background-color: var(--glass-page);
   color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 7%, var(--glass-page));
-  outline-color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 3.5%, var(--glass-page));
+  --shape-fill: color-mix(in srgb, var(--brand-ink, #1f6b3d) 3.5%, var(--glass-page));
+}
+.glass-backdrop svg {
+  position: absolute;
+  width: 120px;
+  height: 120px;
+  margin: -60px 0 0 -60px;
+  fill: var(--shape-fill);
+  stroke: currentColor;
+  stroke-width: 9;
+  stroke-linejoin: round;
 }
 .liquid-glass .glass-backdrop { visibility: visible; }
+/* About 20 small steps a second: smooth at this pace, and lighter than 60. */
+.liquid-glass .glass-backdrop svg { animation: glass-turn 60s steps(1000) infinite; }
+@keyframes glass-turn { to { rotate: 360deg; } }
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass .glass-backdrop svg { animation-play-state: paused; }
+}
+
+/* ---- drops: buttons that join, stretch and snap, by glass-blobs.js ---- */
+
+/* The joined shape, on the container's ::before, stands in for the buttons'
+   own backgrounds while they move. --drop-path is its outline. */
+@property --drop-path {
+  syntax: "*";
+  inherits: false;
+}
+@property --drop-rim {
+  syntax: "*";
+  inherits: false;
+}
+.liquid-glass :is([data-drops="glass"], [data-drops="fill"])::before,
+.liquid-glass [data-drops="glass"]::after {
+  --drop-path: inherit;
+  --drop-rim: inherit;
+  content: "";
+  position: absolute;
+  inset: -28px;
+  z-index: -1;
+  margin: 0;
+  pointer-events: none;
+  background: var(--drop-fill);
+  clip-path: var(--drop-path, inset(50%));
+}
+.liquid-glass [data-drops="glass"]::before {
+  -webkit-backdrop-filter: blur(6px) saturate(1.5);
+  backdrop-filter: blur(6px) saturate(1.5);
+}
+.liquid-glass [data-drops="glass"]::after {
+  background: var(--lens-light-low);
+  clip-path: var(--drop-rim, inset(50%));
+}
+.liquid-glass [data-drop][data-drop] { transition: none !important; }
+.liquid-glass [data-drop][data-drop]:not([data-drop="keep"]) {
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.liquid-glass [data-drop=""][data-drop=""] { background: none !important; }
 
 /* ---- glass over a full-screen canvas, by liquid-glass.js ---- */
 
@@ -419,12 +515,16 @@ glass is not. That is one more reason for keeping cards plain.
 //   lens      each glass element gets an SVG displacement filter shaped to
 //             it, used as its backdrop-filter. Only Chromium draws that;
 //             elsewhere the CSS gives frosted glass with the same lit edges
-//   shapes    a few flat shapes far apart behind the page
+//   shapes    a few flat shapes far apart behind the page, slowly turning
 //   quality   the High and Low graphics setting
+//
+// Buttons that join, stretch and snap like drops are in glass-blobs.js.
 //
 // While it is on, <html> has the class "liquid-glass" and each element it
 // shapes has data-lens. For glass over a full-screen canvas, see
 // liquid-glass.js.
+
+import { startBlobs } from "./glass-blobs.js";
 
 /* ---- graphics quality: high is liquid, low is the plain CSS glass ---- */
 
@@ -478,80 +578,54 @@ export function bindQuality() {
   renderQuality();
 }
 
-/* ---- the shapes: few, flat, and in the theme's own tint ---- */
+/* ---- the shapes: few, flat, slowly turning, in the theme's own tint ---- */
 
+const SVG = "http://www.w3.org/2000/svg";
 const TILE = 460; // CSS px between one shape and the next
-
-function shape(ctx, kind, line, fill) {
-  ctx.lineWidth = 9;
-  ctx.strokeStyle = line;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  if (kind === 0) ctx.arc(0, 0, 40, 0, Math.PI * 2);
-  else if (kind === 1) ctx.roundRect(-36, -36, 72, 72, 18);
-  else if (kind === 2) ctx.roundRect(-54, -18, 108, 36, 18);
-  else {
-    ctx.moveTo(0, -38);
-    ctx.lineTo(38, 27);
-    ctx.lineTo(-38, 27);
-    ctx.closePath();
-  }
-  ctx.fill();
-  ctx.stroke();
-}
+// A hexagon, a square, a bar and a triangle. No circle: it would not seem to turn.
+const SHAPES = [
+  "M0-42 36-21V21L0 42-36 21V-21Z",
+  "M-18-36H18A18 18 0 0 1 36-18V18A18 18 0 0 1 18 36H-18A18 18 0 0 1-36 18V-18A18 18 0 0 1-18-36Z",
+  "M-36-18H36A18 18 0 0 1 36 18H-36A18 18 0 0 1-36-18Z",
+  "M0-43 38 22H-38Z",
+];
 
 function createShapes() {
-  const canvas = document.createElement("canvas");
-  canvas.className = "glass-backdrop";
-  canvas.setAttribute("aria-hidden", "true");
-  document.body.prepend(canvas);
-  const ctx = canvas.getContext("2d");
-  let last = "";
-  let queued = 0;
+  const box = document.createElement("div");
+  box.className = "glass-backdrop";
+  box.setAttribute("aria-hidden", "true");
+  document.documentElement.append(box); // after body, so its sibling rules still hold
+  const made = new Set();
 
-  function paint() {
-    queued = 0;
-    const css = getComputedStyle(canvas);
-    const box = canvas.getBoundingClientRect();
-    const ratio = Math.min(devicePixelRatio || 1, 2);
-    const w = Math.round((box.width || innerWidth) * ratio);
-    const h = Math.round((box.height || innerHeight) * ratio);
-    const look = [w, h, css.backgroundColor, css.color, css.outlineColor].join();
-    if (look === last) return;
-    last = look;
-    canvas.width = w;
-    canvas.height = h;
-    ctx.fillStyle = css.backgroundColor;
-    ctx.fillRect(0, 0, w, h);
-    ctx.lineJoin = "round";
-    for (let row = 0; (row - 0.5) * TILE * ratio < h; row++) {
-      for (let column = 0; (column - 1) * TILE * ratio < w; column++) {
+  // Adds what a larger window needs. The CSS colours and turns them.
+  function fill() {
+    for (let row = 0; (row - 0.5) * TILE < innerHeight; row++) {
+      for (let column = 0; (column - 1) * TILE < innerWidth; column++) {
+        if (made.has(`${row},${column}`)) continue;
+        made.add(`${row},${column}`);
         // One to a tile, every other row half a tile along, none in line.
         const n = column * 7 + row * 13;
-        const x = (column + (row % 2 ? 0.05 : 0.55) + ((n * 5) % 9) / 40) * TILE;
-        const y = (row + 0.3 + ((n * 3) % 8) / 32) * TILE;
-        ctx.setTransform(ratio, 0, 0, ratio, x * ratio, y * ratio);
-        ctx.rotate(((n % 12) * Math.PI) / 6);
-        shape(ctx, (column + row * 3) % 4, css.color, css.outlineColor);
+        const svg = document.createElementNS(SVG, "svg");
+        svg.setAttribute("viewBox", "-60 -60 120 120");
+        svg.style.left = `${(column + (row % 2 ? 0.05 : 0.55) + ((n * 5) % 9) / 40) * TILE}px`;
+        svg.style.top = `${(row + 0.3 + ((n * 3) % 8) / 32) * TILE}px`;
+        // Each at its own pace and angle, every other one backwards.
+        svg.style.animationDuration = `${45 + (n % 4) * 8}s`;
+        svg.style.animationDelay = `${-(n % 12) * 4}s`;
+        if (n % 2) svg.style.animationDirection = "reverse";
+        const path = document.createElementNS(SVG, "path");
+        path.setAttribute("d", SHAPES[(column + row * 3) % 4]);
+        svg.append(path);
+        box.append(svg);
       }
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
-
-  // The theme is attributes on the root or the body. Read again a little
-  // later, in case the page fades its colours across.
-  const queue = () => { queued ||= requestAnimationFrame(paint); };
-  const themed = () => { queue(); setTimeout(queue, 350); };
-  const watch = new MutationObserver(themed);
-  watch.observe(document.documentElement, { attributes: true });
-  watch.observe(document.body, { attributes: true });
-  new ResizeObserver(queue).observe(canvas);
-  paint();
+  addEventListener("resize", fill);
+  fill();
 }
 
 /* ---- the lens ---- */
 
-const SVG = "http://www.w3.org/2000/svg";
 // The others accept an SVG filter behind an element and then draw nothing.
 const BENDS = /Chrome\/\d/.test(navigator.userAgent);
 const LARGE = 150; // px; glass this deep and wide counts as large
@@ -749,10 +823,490 @@ export function startGlass({ lens, shapes = true, chosen = null }) {
   }
   clearer.forEach((q) => q.addEventListener("change", follow));
   follow();
+  startBlobs();
 }
 ```
 
-## 10. liquid-glass.js
+## 10. glass-blobs.js
+
+```js
+// Buttons that behave like drops of liquid, as glass does on iOS: close
+// together they join by a curved neck, and pulled apart the neck stretches,
+// snaps, and both spring back. Only while something is opened, pressed or
+// chosen: at rest every button is its own plain self, and nothing ripples.
+//
+//   trays     an edge tray's buttons pour out of its tab, and back in
+//   presses   a pressed button swells, follows the finger a little, and
+//             joins the neighbour it is pushed towards
+//   pickers   the highlight leaves as a drop and lands on the new choice
+//
+// The joined shape is drawn by the container's ::before, clipped to the
+// outline worked out here. See "drops" in liquid-glass.css.
+
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+const root = document.documentElement;
+const ready = () => root.classList.contains("liquid-glass") && !still.matches;
+
+const PAD = 28; // px the drops may bulge past their container
+const REACH = 30; // drops closer than half of this join
+const PULL = 11; // the furthest a pressed button follows the finger
+
+const BUTTON = "button, a[href], [role=button], [role=radio]";
+const PICKER = ".mode-toggle, .segmented, [role=radiogroup]";
+const CHOSEN = ".active, .selected, [aria-pressed=true], [aria-checked=true], [aria-selected=true]";
+
+/* ---- the outline round a set of drops ---- */
+
+function distance(d, x, y) {
+  const r = Math.min(d.r, d.w / 2, d.h / 2);
+  const qx = Math.abs(x - d.x) - d.w / 2 + r, qy = Math.abs(y - d.y) - d.h / 2 + r;
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
+}
+
+// Each case of a grid cell's corners (1 top left, 2 top right, 4 bottom
+// right, 8 bottom left inside) to the sides its outline enters and leaves by.
+const CELL = [[], [3, 0], [0, 1], [3, 1], [1, 2], [3, 0, 1, 2], [0, 2], [3, 2], [2, 3], [2, 0], [0, 1, 2, 3], [2, 1], [1, 3], [1, 0], [0, 3], []];
+
+function field(drops, reach, w, h, step) {
+  const cols = Math.ceil(w / step) + 1, rows = Math.ceil(h / step) + 1;
+  const at = new Float32Array(cols * rows);
+  for (let j = 0; j < rows; j++) {
+    for (let i = 0; i < cols; i++) {
+      let near = 1e3;
+      for (const d of drops) {
+        const next = distance(d, i * step, j * step);
+        const mix = reach > 0.5 ? Math.max(reach - Math.abs(near - next), 0) / reach : 0;
+        near = Math.min(near, next) - (mix * mix * reach) / 4;
+      }
+      // The outer ring stays outside, so every outline closes.
+      at[j * cols + i] = i && j && i < cols - 1 && j < rows - 1 ? near : Math.max(near, 0.01);
+    }
+  }
+  return { at, cols, rows, step };
+}
+
+function outline({ at, cols, rows, step }, level) {
+  const next = new Map(), place = new Map();
+  const cut = (a, b) => (level - a) / (b - a || 1e-6);
+  for (let j = 0; j < rows - 1; j++) {
+    for (let i = 0; i < cols - 1; i++) {
+      const n = j * cols + i;
+      const a = at[n], b = at[n + 1], c = at[n + cols + 1], d = at[n + cols];
+      const sides = CELL[(a < level) | ((b < level) << 1) | ((c < level) << 2) | ((d < level) << 3)];
+      if (!sides.length) continue;
+      const id = [n * 2, (n + 1) * 2 + 1, (n + cols) * 2, n * 2 + 1];
+      const spot = (s) => {
+        if (place.has(id[s])) return;
+        const x = s === 0 ? i + cut(a, b) : s === 1 ? i + 1 : s === 2 ? i + cut(d, c) : i;
+        const y = s === 0 ? j : s === 1 ? j + cut(b, c) : s === 2 ? j + 1 : j + cut(a, d);
+        place.set(id[s], `${(x * step).toFixed(1)} ${(y * step).toFixed(1)}`);
+      };
+      for (let k = 0; k < sides.length; k += 2) {
+        spot(sides[k]);
+        spot(sides[k + 1]);
+        next.set(id[sides[k]], id[sides[k + 1]]);
+      }
+    }
+  }
+  let path = "";
+  while (next.size) {
+    const [start] = next.keys();
+    let here = start, line = "";
+    while (next.has(here)) {
+      line += (line ? "L" : "M") + place.get(here);
+      const then = next.get(here);
+      next.delete(here);
+      here = then;
+    }
+    path += `${line}Z`;
+  }
+  return path;
+}
+
+/* ---- springs ---- */
+
+// A value on a spring. The further it has to go, the more it is held back,
+// so that nothing overshoots by more than a few px.
+function spring(value, stiff = 380) {
+  return { v: value, to: value, speed: 0, stiff, damp: 0.5 };
+}
+function aim(s, to, over = 7) {
+  const far = Math.abs(to - s.v);
+  const ln = Math.log(Math.min(0.35, over / Math.max(far, 1)));
+  s.to = to;
+  s.damp = Math.min(0.9, -ln / Math.sqrt(Math.PI ** 2 + ln * ln));
+}
+function step(s, dt) {
+  const times = Math.max(4, Math.ceil(dt / 0.008));
+  for (let i = 0; i < times; i++) {
+    const t = dt / times;
+    s.speed += ((s.to - s.v) * s.stiff - s.speed * 2 * s.damp * Math.sqrt(s.stiff)) * t;
+    s.v += s.speed * t;
+  }
+}
+const resting = (s, near) => Math.abs(s.to - s.v) < near && Math.abs(s.speed) < near * 12;
+
+/* ---- one container's drops, while they move ---- */
+
+const busy = new Map(); // container to the scene playing in it
+let ticking = 0, last = 0;
+
+function tick(now) {
+  const dt = Math.min(0.1, Math.max(0.004, (now - last) / 1000));
+  last = now;
+  for (const [box, scene] of busy) {
+    if (!box.isConnected || !ready() || scene.frame(dt, now) === false) scene.end();
+  }
+  ticking = busy.size ? requestAnimationFrame(tick) : 0;
+}
+
+function play(box, scene) {
+  busy.get(box)?.end();
+  busy.set(box, scene);
+  if (!ticking) {
+    last = performance.now();
+    ticking = requestAnimationFrame(tick);
+  }
+}
+
+// Turns on the container's joined shape. kind: "glass" or "fill". A shape
+// over a full-screen canvas is joined by liquid-glass.js, so "move" only.
+function dress(box, kind, members, fill, plain) {
+  const css = getComputedStyle(box);
+  const before = { position: box.style.position, isolation: box.style.isolation };
+  if (kind !== "move") {
+    if (css.position === "static") box.style.position = "relative";
+    box.style.isolation = "isolate";
+    // One with a colour of its own keeps it, on top of the joined shape.
+    const paints = members.map((el) => getComputedStyle(el).backgroundColor);
+    box.style.setProperty("--drop-fill", fill || paints[0]);
+    members.forEach((el, i) => el.setAttribute("data-drop", el === plain ? "keep" : kind === "glass" && paints[i] !== paints[0] ? "own" : ""));
+  }
+  box.setAttribute("data-drops", kind);
+  return {
+    draw(drops, reach, w, h) {
+      if (kind === "move") return void box.setAttribute("data-drop-reach", reach.toFixed(1));
+      const shifted = drops.map((d) => ({ ...d, x: d.x + PAD, y: d.y + PAD }));
+      const map = field(shifted, reach, w + PAD * 2, h + PAD * 2, w * h > 60000 ? 4 : 3);
+      const whole = outline(map, 0);
+      box.style.setProperty("--drop-path", whole ? `path("${whole}")` : "inset(50%)");
+      if (kind === "glass") box.style.setProperty("--drop-rim", whole ? `path(evenodd, "${whole}${outline(map, -1.3)}")` : "inset(50%)");
+    },
+    // Back to the buttons' own looks at once; only their shadows fade in.
+    off() {
+      members.forEach((el) => { el.style.transition = "none"; });
+      void box.offsetWidth;
+      members.forEach((el) => { el.style.transition = "box-shadow 0.25s"; });
+      const quiet = members[0].style.transition; // as this browser writes it
+      setTimeout(() => members.forEach((el) => {
+        if (el.style.transition === quiet) el.style.transition = "";
+      }), 280);
+      box.removeAttribute("data-drops");
+      box.removeAttribute("data-drop-reach");
+      members.forEach((el) => el.removeAttribute("data-drop"));
+      for (const p of ["--drop-path", "--drop-rim", "--drop-fill"]) box.style.removeProperty(p);
+      Object.assign(box.style, before);
+    },
+  };
+}
+
+// Where an element sits in its container with nothing moving it.
+function restOf(el, box) {
+  const from = box.getBoundingClientRect(), r = el.getBoundingClientRect();
+  return {
+    x: r.left - from.left - box.clientLeft + r.width / 2, y: r.top - from.top - box.clientTop + r.height / 2,
+    w: r.width, h: r.height, r: parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0,
+  };
+}
+
+const shown = (el) => el.offsetWidth > 0 && el.offsetHeight > 0;
+const kindOf = (el) => (el.hasAttribute("data-lg") ? "move" : el.hasAttribute("data-lens") ? "glass" : "fill");
+const clear = (color) => /^transparent$|, 0\)$|\/ 0\)$/.test(color);
+
+// True where the joined shape would get in the way: the container already
+// draws something with ::before or ::after, or making it positioned would
+// move a menu that hangs from something further out.
+function taken(box, kind) {
+  if (kind === "move") return false;
+  if (["::before", "::after"].some((p) => !/^(none|normal)$/.test(getComputedStyle(box, p).content))) return true;
+  if (getComputedStyle(box).position !== "static") return false;
+  const all = box.querySelectorAll("*");
+  return all.length > 300 || [...all].some((el) => {
+    if (getComputedStyle(el).position !== "absolute") return false;
+    let up = el.parentElement;
+    while (up !== box && getComputedStyle(up).position === "static") up = up.parentElement;
+    return up === box;
+  });
+}
+
+/* ---- trays ---- */
+
+function pour(tray, open) {
+  const tab = tray.querySelector(".tray-tab");
+  const buttons = [...tray.querySelectorAll(".tray-buttons :is(button, a)")].filter(shown);
+  if (!tab || !shown(tab) || !buttons.length || (!busy.has(tray) && taken(tray, kindOf(tab)))) return;
+  // Measured open and still, whatever the tray's own CSS is halfway through.
+  const members = [tab, ...buttons];
+  const was = busy.get(tray)?.now?.();
+  busy.get(tray)?.end();
+  tray.style.transition = "none";
+  tray.style.transform = "none";
+  members.forEach((el) => Object.assign(el.style, { transition: "none", translate: "none", scale: "none", opacity: "1" }));
+  const rests = members.map((el) => restOf(el, tray));
+  const box = tray.getBoundingClientRect();
+  const [home] = rests;
+  const right = box.left + box.width / 2 > innerWidth / 2;
+  const edge = right ? innerWidth - box.left : -box.left;
+  // Tucked away, the tab stands at the screen's edge and the rest are in it.
+  const tucked = { x: edge + (right ? -home.w / 2 : home.w / 2), y: home.y };
+  const inside = { x: edge + (right ? 6 : -6), y: home.y };
+
+  const kind = kindOf(tab);
+  const look = dress(tray, kind, members);
+  const drops = rests.map((rest, i) => {
+    const shut = i ? inside : tucked;
+    const from = was?.[i] ?? (open ? { ...shut, s: i ? 0.45 : 1 } : { x: rest.x, y: rest.y, s: 1 });
+    const to = open ? { x: rest.x, y: rest.y, s: 1 } : { ...shut, s: i ? 0 : 1 };
+    return {
+      rest, el: members[i], x: spring(from.x, i ? 300 : 380), y: spring(from.y, 300), s: spring(from.s, 300), to,
+      wait: i ? (open ? 0.03 + (i - 1) * 0.022 : (i - 1) * 0.012) : open ? 0 : 0.07,
+    };
+  });
+  let age = 0, reach = REACH;
+
+  function place() {
+    for (const d of drops) {
+      d.el.style.translate = `${(d.x.v - d.rest.x).toFixed(2)}px ${(d.y.v - d.rest.y).toFixed(2)}px`;
+      d.el.style.scale = d.s.v.toFixed(3);
+      if (d !== drops[0]) d.el.style.opacity = Math.max(0, Math.min(1, (d.s.v - 0.5) * 2.4)).toFixed(2);
+    }
+    look.draw(drops.filter((d) => d.s.v > 0.05).map((d) => {
+      // Stretched along the way it is going.
+      const along = Math.min(0.35, Math.abs(d.x.speed) / 2600), down = Math.min(0.35, Math.abs(d.y.speed) / 2600);
+      return {
+        x: d.x.v, y: d.y.v, r: d.rest.r * d.s.v,
+        w: d.rest.w * d.s.v * (1 + along - down * 0.6), h: d.rest.h * d.s.v * (1 + down - along * 0.6),
+      };
+    }), reach, box.width, box.height);
+  }
+
+  play(tray, {
+    now: () => drops.map((d) => ({ x: d.x.v, y: d.y.v, s: d.s.v })),
+    frame(dt) {
+      age += dt;
+      let moving = false;
+      for (const d of drops) {
+        if (age < d.wait) { moving = true; continue; }
+        if (!d.sent) {
+          d.sent = true;
+          aim(d.x, d.to.x, 5);
+          aim(d.y, d.to.y, 7);
+          aim(d.s, d.to.s, 0.08);
+        }
+        step(d.x, dt); step(d.y, dt); step(d.s, dt);
+        if (!resting(d.x, 0.4) || !resting(d.y, 0.4) || !resting(d.s, 0.01)) moving = true;
+      }
+      // The necks thin out once they have had their stretch, and snap.
+      const slack = Math.max(0, 1 - Math.max(0, age - (open ? 0.2 : 0.3)) / (open ? 0.42 : 0.2));
+      reach = REACH * slack;
+      place();
+      return (moving || reach > 0.5) && age < 1.6;
+    },
+    end() {
+      busy.delete(tray);
+      look.off();
+      tray.style.removeProperty("transform");
+      members.forEach((el) => ["translate", "scale", "opacity"].forEach((p) => el.style.removeProperty(p)));
+      void tray.offsetWidth; // lands on the tray's own CSS with no transition
+      tray.style.removeProperty("transition");
+    },
+  });
+  place();
+}
+
+function watchTrays() {
+  document.querySelectorAll(".tray").forEach((tray) => {
+    let shut = tray.classList.contains("collapsed");
+    new MutationObserver(() => {
+      const now = tray.classList.contains("collapsed");
+      if (now === shut) return;
+      shut = now;
+      if (ready() && !root.classList.contains("tray-start-collapsed")) pour(tray, !now);
+    }).observe(tray, { attributes: true, attributeFilter: ["class"] });
+  });
+}
+
+/* ---- presses ---- */
+
+// Small buttons side by side: in a tray, a bar, or floating as glass.
+function groupOf(el) {
+  if (el.closest(PICKER) || !el.closest(".tray, header, nav, .topbar, [data-lens], [data-lg]")) return null;
+  if (el.closest("dialog, [role=dialog], .modal")) return null;
+  const tray = el.closest(".tray");
+  const box = tray ?? el.parentElement;
+  const kind = kindOf(el);
+  const paint = getComputedStyle(el).backgroundColor;
+  if (kind === "fill" && clear(paint)) return null;
+  const list = [...box.querySelectorAll(tray ? ".tray-tab, .tray-buttons :is(button, a)" : `:scope > :is(${BUTTON})`)].filter((b) => {
+    if (!shown(b) || b.offsetHeight > 70 || b.offsetWidth > 260 || kindOf(b) !== kind) return false;
+    const css = getComputedStyle(b);
+    // Put on a layer of its own by the site: leave its stacking alone.
+    return (css.zIndex === "auto" || css.position === "static") && (kind !== "fill" || css.backgroundColor === paint);
+  });
+  return list.length > 1 && list.includes(el) && !taken(box, kind) ? { box, kind, list, paint } : null;
+}
+
+function press(el, event) {
+  const group = groupOf(el);
+  if (!group || busy.has(group.box)) return;
+  const { box, kind, list, paint } = group;
+  const area = box.getBoundingClientRect();
+  if (area.width * area.height > 260000) return;
+  const rests = list.map((b) => restOf(b, box));
+  const mine = list.indexOf(el);
+  const look = dress(box, kind, list, kind === "fill" ? paint : "");
+  const x = spring(0, 420), y = spring(0, 420), s = spring(1, 420);
+  const own = { translate: el.style.translate, scale: el.style.scale };
+  el.style.transition = "none";
+  aim(s, kind === "move" ? 1.08 : 1.16, 0.05); // a canvas swells it as well
+  let held = true, since = 0, reach = 0;
+
+  const soft = (v) => PULL * Math.tanh(v / 42);
+  const move = (e) => {
+    if (e.pointerId !== event.pointerId) return;
+    aim(x, soft(e.clientX - event.clientX), 4);
+    aim(y, soft(e.clientY - event.clientY), 4);
+  };
+  const release = (e) => {
+    if (e.pointerId !== event.pointerId || !held) return;
+    held = false;
+    since = 0;
+    aim(x, 0, 4);
+    aim(y, 0, 4);
+    aim(s, 1, 0.06);
+    stop();
+  };
+  const hold = (e) => e.preventDefault(); // a link would be picked up instead
+  const stop = () => {
+    removeEventListener("pointermove", move, true);
+    removeEventListener("pointerup", release, true);
+    removeEventListener("pointercancel", release, true);
+    removeEventListener("dragstart", hold, true);
+  };
+  addEventListener("pointermove", move, true);
+  addEventListener("pointerup", release, true);
+  addEventListener("pointercancel", release, true);
+  addEventListener("dragstart", hold, true);
+
+  play(box, {
+    frame(dt) {
+      since += dt;
+      step(x, dt); step(y, dt); step(s, dt);
+      reach = held ? Math.min(REACH, reach + dt * 220) : reach * Math.exp(-dt * 7);
+      el.style.translate = `${x.v.toFixed(2)}px ${y.v.toFixed(2)}px`;
+      el.style.scale = s.v.toFixed(3);
+      look.draw(rests.map((d, i) => (i === mine ? { ...d, x: d.x + x.v, y: d.y + y.v, w: d.w * s.v, h: d.h * s.v, r: d.r * s.v } : d)), reach, area.width, area.height);
+      return el.isConnected && since < 12 && (held || reach > 0.5 || !resting(x, 0.3) || !resting(y, 0.3) || !resting(s, 0.008));
+    },
+    end() {
+      busy.delete(box);
+      stop();
+      look.off();
+      el.style.translate = own.translate;
+      el.style.scale = own.scale;
+    },
+  });
+}
+
+/* ---- pickers ---- */
+
+// Any row of buttons with exactly one chosen, whatever the site calls it.
+function pickerOf(el) {
+  const box = el.closest(PICKER) ?? el.parentElement;
+  const all = [...box.querySelectorAll(BUTTON)].filter(shown);
+  return all.length > 1 && all.length < 25 && all.filter((b) => b.matches(CHOSEN)).length === 1 ? box : null;
+}
+const chosenIn = (box) => [...box.querySelectorAll(BUTTON)].find((b) => b.matches(CHOSEN) && shown(b));
+
+// The colour it is going to have, past the site's own fade.
+function paintOf(el) {
+  const held = el.style.transition;
+  el.style.transition = "none";
+  const { backgroundColor: fill, borderTopColor: line, borderTopWidth: width } = getComputedStyle(el);
+  el.style.transition = held;
+  return { fill, bare: clear(fill) && (clear(line) || width === "0px") };
+}
+
+function hop(box, from, to, before) {
+  const { fill } = paintOf(to), left = paintOf(from);
+  // Colour swatches keep their colour, so there is no highlight to move.
+  if (clear(fill) || left.fill === before) return;
+  busy.get(box)?.end();
+  if (taken(box, "fill")) return;
+  const area = box.getBoundingClientRect();
+  if (!area.width || area.height > 420) return;
+  const a = restOf(from, box), b = restOf(to, box);
+  const look = dress(box, "fill", [from, to], fill, left.bare ? null : from);
+  const lead = { x: spring(a.x, 330), y: spring(a.y, 330), w: spring(a.w, 330), h: spring(a.h, 330) };
+  aim(lead.x, b.x, 6); aim(lead.y, b.y, 4); aim(lead.w, b.w, 6); aim(lead.h, b.h, 4);
+  // What is left behind draws up into a small drop, then follows.
+  const bead = Math.min(a.h, a.w) * 0.42;
+  const tail = { x: spring(a.x, 240), y: spring(a.y, 240), w: spring(a.w * 0.8, 420), h: spring(a.h * 0.86, 420) };
+  aim(tail.w, bead, 2); aim(tail.h, bead, 2);
+  let age = 0, sent = false, joined = false;
+
+  play(box, {
+    frame(dt) {
+      age += dt;
+      if (age > 0.13 && !sent) { sent = true; aim(tail.x, b.x, 1); aim(tail.y, b.y, 1); }
+      if (sent && !joined && Math.hypot(tail.x.v - lead.x.v, tail.y.v - lead.y.v) < Math.max(b.w, b.h) / 2) {
+        joined = true; // it lands, and the drop wobbles
+        lead.w.speed += 150; lead.h.speed -= 60;
+        lead.w.damp = lead.h.damp = 0.32;
+      }
+      for (const s of [...Object.values(lead), ...Object.values(tail)]) step(s, dt);
+      const rush = Math.min(0.22, Math.hypot(lead.x.speed, lead.y.speed) / 5000);
+      const across = Math.abs(lead.x.speed) >= Math.abs(lead.y.speed);
+      const drops = [{
+        x: lead.x.v, y: lead.y.v, r: b.r,
+        w: lead.w.v * (across ? 1 + rush : 1 - rush * 0.5), h: lead.h.v * (across ? 1 - rush : 1 + rush),
+      }];
+      if (!joined) drops.push({ x: tail.x.v, y: tail.y.v, w: tail.w.v, h: tail.h.v, r: 99 });
+      look.draw(drops, joined ? 0 : 24, area.width, area.height);
+      return age < 1.4 && !(joined && Object.values(lead).every((s) => resting(s, 0.4)));
+    },
+    end() {
+      busy.delete(box);
+      look.off();
+    },
+  });
+}
+
+/* ---- starting it ---- */
+
+// Works out the rest from the page. On Low, or with reduced motion, the
+// site's own CSS transitions play instead.
+export function startBlobs() {
+  watchTrays();
+  addEventListener("pointerdown", (e) => {
+    if (!ready() || e.button || !e.isPrimary) return;
+    const el = e.target.closest?.(BUTTON);
+    if (el && !el.disabled) press(el, e);
+  }, true);
+  addEventListener("click", (e) => {
+    const el = ready() && e.target.closest?.(BUTTON), box = el && pickerOf(el);
+    if (!box) return;
+    const from = chosenIn(box), before = paintOf(from).fill;
+    // Once the site's own click handlers have run.
+    setTimeout(() => {
+      const to = box.isConnected && chosenIn(box);
+      if (from && to && from !== to && from.isConnected && ready()) hop(box, from, to, before);
+    });
+  }, true);
+}
+```
+
+## 11. liquid-glass.js
 
 ```js
 // Liquid glass: panels drawn as a real refracting liquid, in WebGL2, with no
@@ -1298,7 +1852,9 @@ export function createLiquidGlass(options = {}) {
           const half = Math.min(s.w, s.h) / 2;
           return [s.alpha, Math.min(half, Math.max(10, Math.min(24, Math.max(...s.radii)))), s.frost, Math.min(1, Math.max(0, (half - 24) / 120))];
         }));
-        gl.uniform1f(at.uMerge, list.length > 1 ? opt.mergeDistance : 0);
+        // glass-blobs.js asks for a longer reach while drops are moving.
+        const reach = Math.max(opt.mergeDistance, Number(list[0].group.getAttribute("data-drop-reach")) || 0);
+        gl.uniform1f(at.uMerge, list.length > 1 ? reach : 0);
         gl.uniform2f(at.uLight, opt.light[0] / length, opt.light[1] / length);
         gl.uniform3f(at.uTouch, touch.x, touch.y, touch.power);
         gl.uniform1f(at.uFringe, level > 0 ? 0 : 0.035);
@@ -1472,7 +2028,7 @@ export function createLiquidGlass(options = {}) {
 }
 ```
 
-## 11. What goes wrong
+## 12. What goes wrong
 
 | What you see | Why |
 | --- | --- |
@@ -1484,21 +2040,26 @@ export function createLiquidGlass(options = {}) {
 | The canvas glass is black | `frame()` ran in a later task than the drawing. Section 5.3 |
 | Labels are missing over a canvas | The element stacks under the glass canvas. Section 5.3 |
 | Content under the canvas glass has vanished | It is DOM. Use the lens there |
+| A tray no longer slides or unrolls | The press animation replaces the `transition` of glass buttons and links. Give the control its own again, with `scale 0.35s` added |
 | Two rims, one inside the other | Another rule with `!important` is still drawing a border or a shadow |
 
 Software rendering, in a headless browser or a virtual machine, is slow enough
 for the governor to turn the canvas glass off. Set `governor: false` in
 automated screenshots.
 
-## 12. Checklist
+## 13. Checklist
 
 - [ ] Only bars, menus, trays, floating controls and dialogs are glass. Cards
       are plain.
 - [ ] No glass inside glass, but for a menu that hangs from a bar.
 - [ ] In Chrome, the page bends at the edge of every bar as it scrolls under.
 - [ ] In Safari and Firefox, the same bars are frosted with a lit top edge.
-- [ ] The background shapes are few and far apart, on a phone too.
+- [ ] The background shapes are few and far apart, on a phone too, and turn
+      slowly. With reduced motion they stand still.
 - [ ] A pressed control flexes and springs back. Nothing ripples.
+- [ ] A tray's buttons pour out joined, snap apart and bounce into place, and
+      close again. Opened and closed quickly, it ends where it should.
+- [ ] Choosing in a picker moves the highlight across as a drop.
 - [ ] Every label is there, sharp, selectable where it was, and in tab order.
 - [ ] Focus outlines still show.
 - [ ] Text passes contrast over the brightest and the darkest content, in light

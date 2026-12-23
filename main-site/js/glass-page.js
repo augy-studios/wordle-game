@@ -5,12 +5,16 @@
 //   lens      each glass element gets an SVG displacement filter shaped to
 //             it, used as its backdrop-filter. Only Chromium draws that;
 //             elsewhere the CSS gives frosted glass with the same lit edges
-//   shapes    a few flat shapes far apart behind the page
+//   shapes    a few flat shapes far apart behind the page, slowly turning
 //   quality   the High and Low graphics setting
+//
+// Buttons that join, stretch and snap like drops are in glass-blobs.js.
 //
 // While it is on, <html> has the class "liquid-glass" and each element it
 // shapes has data-lens. For glass over a full-screen canvas, see
 // liquid-glass.js.
+
+import { startBlobs } from "./glass-blobs.js";
 
 /* ---- graphics quality: high is liquid, low is the plain CSS glass ---- */
 
@@ -64,80 +68,54 @@ export function bindQuality() {
   renderQuality();
 }
 
-/* ---- the shapes: few, flat, and in the theme's own tint ---- */
+/* ---- the shapes: few, flat, slowly turning, in the theme's own tint ---- */
 
+const SVG = "http://www.w3.org/2000/svg";
 const TILE = 460; // CSS px between one shape and the next
-
-function shape(ctx, kind, line, fill) {
-  ctx.lineWidth = 9;
-  ctx.strokeStyle = line;
-  ctx.fillStyle = fill;
-  ctx.beginPath();
-  if (kind === 0) ctx.arc(0, 0, 40, 0, Math.PI * 2);
-  else if (kind === 1) ctx.roundRect(-36, -36, 72, 72, 18);
-  else if (kind === 2) ctx.roundRect(-54, -18, 108, 36, 18);
-  else {
-    ctx.moveTo(0, -38);
-    ctx.lineTo(38, 27);
-    ctx.lineTo(-38, 27);
-    ctx.closePath();
-  }
-  ctx.fill();
-  ctx.stroke();
-}
+// A hexagon, a square, a bar and a triangle. No circle: it would not seem to turn.
+const SHAPES = [
+  "M0-42 36-21V21L0 42-36 21V-21Z",
+  "M-18-36H18A18 18 0 0 1 36-18V18A18 18 0 0 1 18 36H-18A18 18 0 0 1-36 18V-18A18 18 0 0 1-18-36Z",
+  "M-36-18H36A18 18 0 0 1 36 18H-36A18 18 0 0 1-36-18Z",
+  "M0-43 38 22H-38Z",
+];
 
 function createShapes() {
-  const canvas = document.createElement("canvas");
-  canvas.className = "glass-backdrop";
-  canvas.setAttribute("aria-hidden", "true");
-  document.body.prepend(canvas);
-  const ctx = canvas.getContext("2d");
-  let last = "";
-  let queued = 0;
+  const box = document.createElement("div");
+  box.className = "glass-backdrop";
+  box.setAttribute("aria-hidden", "true");
+  document.documentElement.append(box); // after body, so its sibling rules still hold
+  const made = new Set();
 
-  function paint() {
-    queued = 0;
-    const css = getComputedStyle(canvas);
-    const box = canvas.getBoundingClientRect();
-    const ratio = Math.min(devicePixelRatio || 1, 2);
-    const w = Math.round((box.width || innerWidth) * ratio);
-    const h = Math.round((box.height || innerHeight) * ratio);
-    const look = [w, h, css.backgroundColor, css.color, css.outlineColor].join();
-    if (look === last) return;
-    last = look;
-    canvas.width = w;
-    canvas.height = h;
-    ctx.fillStyle = css.backgroundColor;
-    ctx.fillRect(0, 0, w, h);
-    ctx.lineJoin = "round";
-    for (let row = 0; (row - 0.5) * TILE * ratio < h; row++) {
-      for (let column = 0; (column - 1) * TILE * ratio < w; column++) {
+  // Adds what a larger window needs. The CSS colours and turns them.
+  function fill() {
+    for (let row = 0; (row - 0.5) * TILE < innerHeight; row++) {
+      for (let column = 0; (column - 1) * TILE < innerWidth; column++) {
+        if (made.has(`${row},${column}`)) continue;
+        made.add(`${row},${column}`);
         // One to a tile, every other row half a tile along, none in line.
         const n = column * 7 + row * 13;
-        const x = (column + (row % 2 ? 0.05 : 0.55) + ((n * 5) % 9) / 40) * TILE;
-        const y = (row + 0.3 + ((n * 3) % 8) / 32) * TILE;
-        ctx.setTransform(ratio, 0, 0, ratio, x * ratio, y * ratio);
-        ctx.rotate(((n % 12) * Math.PI) / 6);
-        shape(ctx, (column + row * 3) % 4, css.color, css.outlineColor);
+        const svg = document.createElementNS(SVG, "svg");
+        svg.setAttribute("viewBox", "-60 -60 120 120");
+        svg.style.left = `${(column + (row % 2 ? 0.05 : 0.55) + ((n * 5) % 9) / 40) * TILE}px`;
+        svg.style.top = `${(row + 0.3 + ((n * 3) % 8) / 32) * TILE}px`;
+        // Each at its own pace and angle, every other one backwards.
+        svg.style.animationDuration = `${45 + (n % 4) * 8}s`;
+        svg.style.animationDelay = `${-(n % 12) * 4}s`;
+        if (n % 2) svg.style.animationDirection = "reverse";
+        const path = document.createElementNS(SVG, "path");
+        path.setAttribute("d", SHAPES[(column + row * 3) % 4]);
+        svg.append(path);
+        box.append(svg);
       }
     }
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
   }
-
-  // The theme is attributes on the root or the body. Read again a little
-  // later, in case the page fades its colours across.
-  const queue = () => { queued ||= requestAnimationFrame(paint); };
-  const themed = () => { queue(); setTimeout(queue, 350); };
-  const watch = new MutationObserver(themed);
-  watch.observe(document.documentElement, { attributes: true });
-  watch.observe(document.body, { attributes: true });
-  new ResizeObserver(queue).observe(canvas);
-  paint();
+  addEventListener("resize", fill);
+  fill();
 }
 
 /* ---- the lens ---- */
 
-const SVG = "http://www.w3.org/2000/svg";
 // The others accept an SVG filter behind an element and then draw nothing.
 const BENDS = /Chrome\/\d/.test(navigator.userAgent);
 const LARGE = 150; // px; glass this deep and wide counts as large
@@ -335,4 +313,5 @@ export function startGlass({ lens, shapes = true, chosen = null }) {
   }
   clearer.forEach((q) => q.addEventListener("change", follow));
   follow();
+  startBlobs();
 }
