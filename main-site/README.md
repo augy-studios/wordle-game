@@ -12,9 +12,18 @@ functions.
 | `manifest.json` | PWA manifest. |
 | `wordlist.json` | Every word, grouped by length. Answers and valid guesses for both round types. |
 | `api/` | The game API, the only place ranked rounds are judged, and `api/turn.js`, the relay credentials for network races. |
-| `css/` | `theme.css` is the uwuapps theme system verbatim; `style.css` is this app, using theme tokens only. |
+| `css/` | `theme.css` is the uwuapps theme system verbatim; `style.css` is this app, using theme tokens only; `liquid-glass.css` is the liquid glass. |
 | `js/` | ES modules, with `app.js` as the entry point. Every file here must be in `PRECACHE` in `sw.js`. |
 | `images/` | Manifest screenshots. |
+
+## Liquid glass
+
+The top bar, the chat and the dialogs are liquid glass, to
+`docs/liquid-glass-spec.md` at the repo root: they bend the page behind them
+in Chromium, and are frosted with lit edges elsewhere. The game card and race panels are
+content, so they stay plain. `js/glass-page.js` and `css/liquid-glass.css` are
+copied from the spec unchanged; `js/glass.js` says what is glass here.
+Graphics Low in Settings brings back the plain frosted glass.
 
 ## The page
 
@@ -42,6 +51,7 @@ Settings and Theme.
 | `stats.js` | The stats window: this device's record and the ranked one from the database. |
 | `leaderboard.js` | The leaderboard window, both boards. |
 | `settings.js` | The settings window and the settings themselves. |
+| `glass.js`, `glass-page.js` | Liquid glass: what is glass here, and the lens that draws it (see Liquid glass). |
 | `theme.js` | The theme system with time-based mode, from `docs/uwuapps-theme.md`, `APP_KEY` "wordle". |
 | `icons.js` | Inline SVG icons. No emoji and no icon font. |
 | `ui.js` | Icon hydration, modals, HTML escaping, local storage that never throws. |

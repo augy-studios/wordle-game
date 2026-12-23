@@ -993,3 +993,34 @@ main.game[hidden] { display: none !important; }
   .chat-panel { animation: chat-in 0.15s ease-out; }
   @keyframes chat-in { from { opacity: 0; transform: translateY(8px); } }
 }
+
+/* ---- Liquid glass, per docs/liquid-glass-spec.md ----
+   The top bar, the chat and the dialogs are glass (js/glass.js).
+   The game card and race panels are content, so they stay plain. */
+.card,
+.race-panel {
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+
+/* Dimming only, or the dialog's glass has nothing to bend. */
+.liquid-glass .modal-backdrop {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  transition: background-color 0.2s ease, visibility 0s linear 0s;
+}
+.liquid-glass .modal-backdrop.hidden {
+  opacity: 1;
+  background-color: transparent;
+  transition: background-color 0.18s ease, visibility 0s linear 0.18s;
+}
+
+/* A little more tint, so muted text in a dialog keeps 4.5:1. */
+.liquid-glass .modal { --lens-tint-large: color-mix(in srgb, var(--bg) 86%, transparent); }
+
+/* The glass flex, beside the button's own hover lift. */
+.liquid-glass .chat-btn[data-lens] {
+  transition: scale 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), transform 0.15s ease, background-color 0.2s ease;
+}

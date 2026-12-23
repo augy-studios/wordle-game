@@ -39,7 +39,7 @@
 // 5. wordlist.json is precached. Without it there are no practice rounds,
 //    and practice rounds are what this site plays offline.
 
-const VERSION = "wordle-v14";
+const VERSION = "wordle-v15";
 
 const SHELL = `wordle-shell-${VERSION}`;
 
@@ -59,6 +59,7 @@ const FONT_CSS = "https://fonts.googleapis.com/css2?family=Jua&display=swap";
 const PRECACHE = [
   "/",
 
+  "/css/liquid-glass.css",
   "/css/theme.css",
   "/css/style.css",
 
@@ -68,6 +69,8 @@ const PRECACHE = [
   "/js/player-id.js",
   "/js/chat.js",
   "/js/game.js",
+  "/js/glass.js",
+  "/js/glass-page.js",
   "/js/icons.js",
   "/js/leaderboard.js",
   "/js/matchmaking.js",

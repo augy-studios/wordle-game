@@ -55,6 +55,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/css/liquid-glass.css">
     <link rel="stylesheet" href="/css/theme.css">
     <link rel="stylesheet" href="/css/style.css">
     <link rel="preload" href="/wordlist.json" as="fetch" crossorigin="anonymous">
@@ -478,6 +479,13 @@
             <p class="mode-note">Chat goes straight between the players and is never stored. Off hides it on this
                 device and drops anything sent to you.</p>
 
+            <p class="modal-section-label">Graphics</p>
+            <div class="mode-toggle" role="group" aria-label="Graphics quality">
+                <button class="mode-btn" type="button" data-glass-quality="high" aria-pressed="true">High</button>
+                <button class="mode-btn" type="button" data-glass-quality="low" aria-pressed="false">Low</button>
+            </div>
+            <p class="mode-note">High is liquid glass. Low is plain frosted glass, for a slower device.</p>
+
             <p class="mode-note">
                 The leaderboard name is filled in whenever you add a round, so it is always the last one you used.
                 With automatic adding on, every solved ranked round goes on the leaderboard under it. Settings are kept
@@ -508,6 +516,7 @@
     </div>
 
     <script type="module" src="/js/app.js"></script>
+    <script type="module" src="/js/glass.js"></script>
 </body>
 
 </html>

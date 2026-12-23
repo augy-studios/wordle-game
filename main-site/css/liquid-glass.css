@@ -1,0 +1,131 @@
+/* Liquid glass, for glass-page.js and liquid-glass.js. Everything waits for
+   the liquid-glass class on the root, so a page's plain CSS glass shows
+   until then, on the Low setting, and wherever the liquid cannot run. */
+
+/* ---- content cards: plain, calm surfaces, never glass ---- */
+:root {
+  --glass-page: color-mix(in srgb, var(--brand, #ccffcc) 10%, var(--bg, #eef2f0));
+  --card: color-mix(in srgb, #ffffff 72%, var(--glass-page));
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+:root[data-mode="dark"] {
+  --card: color-mix(in srgb, #ffffff 6%, var(--glass-page));
+  --card-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+/* ---- the lens: glass over the real page, by glass-page.js ---- */
+
+/* The bend, set by the script where the browser can do it. */
+@property --lens-bend {
+  syntax: "*";
+  inherits: false;
+}
+:root {
+  --lens-tint: color-mix(in srgb, var(--bg, #eef2f0) 62%, transparent);
+  --lens-tint-large: color-mix(in srgb, var(--bg, #eef2f0) 78%, transparent);
+  --lens-light: rgba(255, 255, 255, 0.9);
+  --lens-light-low: rgba(255, 255, 255, 0.5);
+  --lens-edge: rgba(0, 0, 0, 0.12);
+  --lens-drop: rgba(0, 0, 0, 0.1);
+}
+:root[data-mode="dark"] {
+  --lens-light: rgba(255, 255, 255, 0.42);
+  --lens-light-low: rgba(255, 255, 255, 0.2);
+  --lens-edge: rgba(0, 0, 0, 0.5);
+  --lens-drop: rgba(0, 0, 0, 0.34);
+}
+/* Light from straight above: a bright line on the top edge, a fainter one
+   on the bottom, a thin dark edge round both, and a soft shadow. */
+.liquid-glass [data-lens] {
+  --lens-lit: inset 0 1px 0.5px var(--lens-light), inset 0 -1px 0.5px var(--lens-light-low), 0 0 0 0.75px var(--lens-edge);
+  background-color: var(--lens-tint) !important;
+  border-color: transparent !important;
+  -webkit-backdrop-filter: blur(7px) saturate(1.5) !important;
+  backdrop-filter: blur(4px) var(--lens-bend,) blur(1.5px) saturate(1.5) !important;
+  box-shadow: var(--lens-lit), 0 4px 14px var(--lens-drop) !important;
+}
+/* Larger glass is thicker: more frost and tint, and a deeper shadow. */
+.liquid-glass [data-lens~="large"] {
+  background-color: var(--lens-tint-large) !important;
+  -webkit-backdrop-filter: blur(14px) saturate(1.5) !important;
+  backdrop-filter: blur(9px) var(--lens-bend,) blur(2px) saturate(1.5) !important;
+  box-shadow: var(--lens-lit), 0 14px 40px var(--lens-drop) !important;
+}
+/* A bar that holds menus wears its glass on ::before. On the bar itself, it
+   would become the only thing the menus inside it could see and bend. */
+.liquid-glass [data-lens~="under"] {
+  background-color: transparent !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+.liquid-glass [data-lens~="under"]::before {
+  --lens-bend: inherit;
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+  background-color: var(--lens-tint);
+  -webkit-backdrop-filter: blur(7px) saturate(1.5);
+  backdrop-filter: blur(4px) var(--lens-bend,) blur(1.5px) saturate(1.5);
+}
+/* Pressed, a control flexes and lights up. */
+.liquid-glass :is(button, a, [role="button"])[data-lens] {
+  transition: scale 0.35s cubic-bezier(0.3, 1.9, 0.5, 1), background-color 0.2s ease;
+}
+.liquid-glass :is(button, a, [role="button"])[data-lens]:active {
+  scale: 1.07;
+  background-color: color-mix(in srgb, #ffffff 22%, var(--lens-tint)) !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .liquid-glass :is(button, a, [role="button"])[data-lens]:active { scale: none; }
+}
+
+/* A few flat shapes far apart on the page, painted by glass-page.js in this
+   element's own colours. */
+.glass-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  visibility: hidden;
+  transition: none;
+  /* Opaque, so overlaps add up to nothing darker. Past 8% the muted text on
+     the page itself drops under 4.5:1. */
+  background-color: var(--glass-page);
+  color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 7%, var(--glass-page));
+  outline-color: color-mix(in srgb, var(--brand-ink, #1f6b3d) 3.5%, var(--glass-page));
+}
+.liquid-glass .glass-backdrop { visibility: visible; }
+
+/* ---- glass over a full-screen canvas, by liquid-glass.js ---- */
+
+@property --lg-tint {
+  syntax: "<color>";
+  inherits: false;
+  initial-value: transparent;
+}
+/* How frosted the middle is, in CSS px of blur. */
+@property --lg-frost {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 4;
+}
+.lg-canvas {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+/* The canvas draws all of this now. */
+.liquid-glass [data-lg] {
+  background: transparent !important;
+  border-color: transparent !important;
+  box-shadow: none !important;
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
